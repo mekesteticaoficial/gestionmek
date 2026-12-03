@@ -16,13 +16,13 @@
       q('tratamientos').order('nombre'), q('precios_tratamiento'), q('reglas_comision').order('id'),
       q('profesionales').order('id'), q('zonas_depilacion').order('nombre'), q('promos_depilacion').order('id'),
       q('promo_zonas'), q('escala_depilacion').order('posicion'), q('productos').order('nombre'),
-      q('v_sin_comision'), q('v_items_sin_regla'),
+      q('v_sin_comision'), q('v_items_sin_regla'), q('pack_items'),
     ]);
     const err = res.find((r) => r.error);
     if (err) { M.toast(M.mensaje(err.error), 'error'); return; }
-    const [t, pr, rg, pf, z, po, pz, es, prod, sc, sr] = res.map((r) => r.data);
+    const [t, pr, rg, pf, z, po, pz, es, prod, sc, sr, pi] = res.map((r) => r.data);
     cat = { tratamientos: t, precios: pr, reglas: rg, profesionales: pf, zonas: z, promos: po, promoZonas: pz,
-            escala: es, productos: prod, packs: [] };
+            escala: es, productos: prod, packs: [], packItems: pi || [] };
     sinComision = sc; sinRegla = sr;
     render();
   }
@@ -157,18 +157,38 @@
 
   function renderPacks() {
     const packs = cat.tratamientos.filter((t) => t.pack_sesiones);
+    const hoy = M.hoy();
     return '<div class="titulo-fila"><h2>Packs y planes</h2><button type="button" class="primario" id="nuevoPack">+ Pack nuevo</button></div>' +
-      '<p class="explica">El pack se cobra entero al venderlo (sin comisión) y cada sesión que se usa genera la comisión de esa semana, sobre el valor de una sesión.</p>' +
-      '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Pack</th><th class="num">Sesiones</th><th>Cada sesión es</th><th class="num">Precio hoy</th><th class="num">Por sesión</th><th></th></tr></thead><tbody>' +
+      '<p class="explica">El pack se cobra entero al venderlo (sin comisión) y cada sesión que se usa genera la comisión de esa semana.' +
+      ' Un plan puede tener varios tratamientos (3 Criolipólisis + 3 Liposonix). Lo que vale cada sesión sale de repartir el precio del' +
+      ' pack en proporción al precio de lista de cada tratamiento: así el descuento del plan también se le descuenta a quien lo hace.' +
+      ' Si a un tratamiento del plan le falta el precio, cargale acá el <b>valor de referencia</b> de una sesión: sin ese dato el plan no se puede vender.</p>' +
+      '<div class="tabla-wrap"><table class="tabla"><thead><tr><th>Pack</th><th class="num">Sesiones</th><th>Qué incluye y cuánto vale cada sesión</th>' +
+      '<th class="num">Precio hoy</th><th></th></tr></thead><tbody>' +
       (packs.length ? packs.map((t) => {
         const { vig } = precioInfo(t.id);
-        const ses = cat.tratamientos.find((x) => x.id === t.pack_tratamiento_id);
-        return '<tr class="' + (t.activo ? '' : 'anulado') + '"><td>' + M.esc(t.nombre) + '</td><td class="num">' + t.pack_sesiones + '</td><td>' + M.esc(ses ? ses.nombre : '—') +
-          '</td><td class="num">' + P(vig) + '</td><td class="num">' + (vig != null ? P(M.r2(vig / t.pack_sesiones)) : '—') + '</td><td><button type="button" class="link" data-precio="' + t.id +
-          '">nuevo precio</button> <button type="button" class="link" data-editar="' + t.id + '">editar</button>' +
+        const v = C.packValores(cat, t.id, hoy, vig || 0);
+        const comp = C.packComponentes(cat, t.id, hoy);
+        const porTrat = {};
+        v.sesiones.forEach((x) => { porTrat[x.tratamiento_id] = x.valor; });
+        const suma = comp.reduce((a, c) => a + c.sesiones, 0);
+        return '<tr class="' + (t.activo ? '' : 'anulado') + '"><td>' + M.esc(t.nombre) +
+          (!t.activo ? '<div class="tenue">dado de baja</div>' : '') + '</td>' +
+          '<td class="num">' + t.pack_sesiones + (suma && suma !== t.pack_sesiones ? '<div class="aviso">sus tratamientos suman ' + suma + '</div>' : '') + '</td>' +
+          '<td>' + (comp.length ? comp.map((c) => c.sesiones + ' × ' + M.esc(c.nombre) +
+              (c.valor_lista == null ? ' <span class="aviso">sin precio: cargale el valor de referencia</span>'
+                : vig == null ? ' <span class="aviso">falta el precio del pack</span>'
+                : v.faltan.length ? ''
+                : ' <span class="tenue">(' + P(porTrat[c.tratamiento_id]) + ' por sesión)</span>')).join('<br>')
+            : '<i class="tenue">sin cargar de qué está hecho</i>') +
+          (v.faltan.length ? '<div class="aviso">No se puede vender hasta cargar el valor de: ' + M.esc(v.faltan.join(', ')) + '</div>' : '') +
+          '</td><td class="num">' + P(vig) + '</td>' +
+          '<td><button type="button" class="link" data-comp="' + t.id + '">sesiones</button>' +
+          ' <button type="button" class="link" data-precio="' + t.id + '">nuevo precio</button>' +
+          ' <button type="button" class="link" data-editar="' + t.id + '">editar</button>' +
           ' <button type="button" class="link" data-activo="' + t.id + '">' + (t.activo ? 'dar de baja' : 'reactivar') + '</button>' +
           ' <button type="button" class="link" data-eliminar="' + t.id + '">eliminar</button></td></tr>';
-      }).join('') : '<tr><td colspan="6" class="tenue">No hay packs.</td></tr>') + '</tbody></table></div>';
+      }).join('') : '<tr><td colspan="5" class="tenue">No hay packs.</td></tr>') + '</tbody></table></div>';
   }
 
   function render() {
@@ -350,21 +370,55 @@
     await escribir(id ? sb.from('productos').update(fila).eq('id', id) : sb.from('productos').insert(fila), 'Producto guardado');
   }
 
+  // De qué está hecho un pack. Hasta 4 tratamientos distintos (los planes
+  // de MEK tienen uno o dos).
+  async function composicion(id) {
+    const t = cat.tratamientos.find((x) => x.id === id);
+    const actual = (cat.packItems || []).filter((x) => x.pack_trat_id === id)
+      .sort((a, b) => a.orden - b.orden);
+    const vacio = [['', '— nada —']].concat(opcionesTrat());
+    const campos = [];
+    for (let i = 0; i < 4; i++) {
+      const a = actual[i];
+      campos.push({ id: 't' + i, label: 'Tratamiento ' + (i + 1), type: 'select', value: a ? a.tratamiento_id : '', options: vacio });
+      campos.push({ id: 's' + i, label: 'Cuántas sesiones', type: 'number', value: a ? a.sesiones : null });
+      campos.push({ id: 'v' + i, label: 'Valor de referencia por sesión $ (solo si no tiene precio de lista)',
+                    type: 'number', value: a ? a.valor_lista : null });
+    }
+    const v = await dialogo('Sesiones de ' + t.nombre, campos,
+      'La cantidad de sesiones del pack se calcula sola con esto. El valor de referencia se usa únicamente para ' +
+      'los tratamientos sin precio de lista (por ejemplo Liposonix, que se cobra por disparos): es lo que vale ' +
+      'una sesión dentro del plan, para repartir el precio y calcular la comisión.');
+    if (!v) return;
+    const items = [];
+    for (let i = 0; i < 4; i++) {
+      const tid = v['t' + i];
+      if (!tid) continue;
+      if (!(v['s' + i] > 0) || !Number.isInteger(v['s' + i])) { M.toast('Las sesiones de cada tratamiento tienen que ser un número entero mayor a cero', 'error', 7000); return; }
+      items.push({ tratamiento_id: Number(tid), sesiones: v['s' + i], valor_lista: v['v' + i] });
+    }
+    if (!items.length) { M.toast('Un pack necesita al menos un tratamiento', 'error'); return; }
+    await escribir(sb.rpc('guardar_pack_items', { p: { pack_trat_id: id, items } }), 'Sesiones del pack guardadas');
+  }
+
   async function nuevoPack() {
     const v = await dialogo('Pack nuevo', [
-      { id: 'nombre', label: 'Nombre', req: true, ayuda: 'Por ejemplo: Plan Contorno 6 sesiones' },
-      { id: 'sesiones', label: 'Cantidad de sesiones', type: 'number', req: true },
-      { id: 'trat', label: 'Cada sesión es', type: 'select', options: opcionesTrat() },
+      { id: 'nombre', label: 'Nombre', req: true, ayuda: 'Por ejemplo: Plan Contorno y Drenaje' },
+      { id: 'trat', label: 'Primer tratamiento', type: 'select', options: opcionesTrat() },
+      { id: 'sesiones', label: 'Cuántas sesiones de ese tratamiento', type: 'number', req: true },
       { id: 'precio', label: 'Precio del pack $', type: 'number', req: true },
       { id: 'desde', label: 'Rige desde', type: 'date', value: M.hoy(), req: true },
-    ], 'La comisión de cada sesión sale de la regla del tratamiento de la sesión, sobre precio ÷ sesiones.');
+    ], 'Después, con el botón <b>sesiones</b>, se le agregan los otros tratamientos del plan si tiene más de uno.');
     if (!v || !v.nombre || !(v.sesiones > 0) || v.precio == null) return;
     if (!Number.isInteger(v.sesiones)) { M.toast('Las sesiones tienen que ser un número entero', 'error'); return; }
     const ses = cat.tratamientos.find((t) => t.id === Number(v.trat));
     const { data, error } = await sb.from('tratamientos').insert({ nombre: v.nombre.trim(), categoria: ses.categoria,
       pack_sesiones: v.sesiones, pack_tratamiento_id: ses.id }).select().single();
     if (error) { M.toast(/unique|duplicate/i.test(error.message) ? 'Ya existe uno con ese nombre' : M.mensaje(error), 'error'); return; }
-    await escribir(sb.from('precios_tratamiento').insert({ tratamiento_id: data.id, precio: v.precio, vigente_desde: v.desde }), 'Pack creado');
+    const r = await sb.rpc('guardar_pack_items', { p: { pack_trat_id: data.id, items: [{ tratamiento_id: ses.id, sesiones: v.sesiones }] } });
+    if (r.error) { M.toast(M.mensaje(r.error), 'error'); return; }
+    await escribir(sb.from('precios_tratamiento').insert({ tratamiento_id: data.id, precio: v.precio, vigente_desde: v.desde }),
+      'Pack creado. Si el plan tiene otro tratamiento más, agregalo con "sesiones".');
   }
 
   document.addEventListener('click', (ev) => {
@@ -382,6 +436,7 @@
     if (d.promo) precioPromo(Number(d.promo));
     if (d.revisada) revisada(Number(d.revisada));
     if (d.prod) editarProducto(Number(d.prod));
+    if (d.comp) composicion(Number(d.comp));
     if (t.id === 'nuevoTrat') nuevoTratamiento();
     if (t.id === 'nuevaRegla') nuevaRegla();
     if (t.id === 'resolver') resolver();

@@ -32,6 +32,10 @@
     return !t || t.categoria === 'cabina';
   }
 
+  // Lo que le queda de cada tratamiento (packs_estado, sql/20). Los packs
+  // de un solo tratamiento devuelven un grupo solo.
+  const pendientes = (p) => (p.pendientes || []).filter((x) => Number(x.libres) > 0);
+
   function render() {
     const f = M.norm($('#buscar').value);
     const lista = packs.filter((p) => !f || M.norm(p.paciente + ' ' + p.nombre).includes(f));
@@ -50,7 +54,9 @@
       const ultima = p.ultima ? dias(p.ultima) : null;
       const puntos = p.sesiones.map((s, i) => {
         const usada = s.fecha || i < usadas;
-        return '<span class="punto' + (usada ? ' usada' : '') + '" title="Sesión ' + s.numero + (s.fecha ? ': ' + M.fechaCorta(s.fecha) + (s.profesional ? ' · ' + s.profesional : '') : usada ? ': hoy (sin sincronizar)' : ': disponible') + '"></span>';
+        return '<span class="punto' + (usada ? ' usada' : '') + '" title="Sesión ' + s.numero +
+          (s.tratamiento ? ' (' + s.tratamiento + ')' : '') +
+          (s.fecha ? ': ' + M.fechaCorta(s.fecha) + (s.profesional ? ' · ' + s.profesional : '') : usada ? ': hoy (sin sincronizar)' : ': disponible') + '"></span>';
       }).join('');
       return '<section class="card pack-card' + (p.estado !== 'activo' ? ' terminado' : '') + '">' +
         '<div class="titulo-fila"><div><b>' + M.esc(p.paciente) + '</b><div class="tenue">' + M.esc(p.nombre) + '</div></div>' +
@@ -61,7 +67,15 @@
         (p.ultima ? ' · última sesión ' + (ultima === 0 ? 'hoy' : ultima === 1 ? 'ayer' : 'hace ' + ultima + ' días') : ' · todavía no vino') + '</div>' +
         (p.sesiones.some((s) => s.fecha) ? '<div class="tenue" style="font-size:.8rem;margin-top:4px">' +
           p.sesiones.filter((s) => s.fecha).map((s) => s.numero + 'ª ' + M.fechaCorta(s.fecha).slice(0, 5)).join(' · ') + '</div>' : '') +
-        (p.estado === 'activo' && libres > 0 ? '<div class="acciones fila"><button type="button" class="primario" data-usar="' + p.id + '">Usar sesión</button></div>' : '') +
+        (pendientes(p).length > 1
+          ? '<div class="tenue" style="margin-top:4px">Le quedan: ' +
+            pendientes(p).map((x) => M.esc(x.tratamiento || 'sesión') + ' ×' + x.libres).join(' · ') + '</div>' : '') +
+        (p.estado === 'activo' && libres > 0
+          ? '<div class="acciones fila">' + (pendientes(p).length > 1
+              ? pendientes(p).map((x) => '<button type="button" class="primario" style="width:auto" data-usar="' + p.id +
+                  '" data-trat="' + x.tratamiento_id + '">Usar ' + M.esc(x.tratamiento || 'sesión') + '</button>').join('')
+              : '<button type="button" class="primario" data-usar="' + p.id + '">Usar sesión</button>') + '</div>'
+          : '') +
         '</section>';
     }).join('') + '</div>'
       : '<section class="card"><p class="tenue">' + (f ? 'Nadie con ese nombre tiene un pack.' : 'No hay packs activos.') + '</p></section>';
@@ -76,15 +90,22 @@
     b.textContent = (navigator.onLine ? '' : 'Sin conexión · ') + (err ? err + ' con error' : ops.length ? ops.length + ' sin sincronizar' : '✓ Todo sincronizado');
   }
 
-  function usar(id) {
+  function usar(id, tratId) {
     const p = packs.find((x) => x.id === id);
     const item = { tipo: 'pack_sesion', pack_id: p.id, cantidad: 1 };
-    if (!esCabina(p)) {
+    if (tratId) item.tratamiento_id = tratId;
+    // La sesión que se va a usar: la del tratamiento elegido o la primera
+    // libre. Si no es cabina, necesita quién la hizo.
+    const ses = (p.sesiones || []).filter((x) => !x.fecha)
+      .sort((a, b) => a.numero - b.numero).find((x) => !tratId || x.tratamiento_id === tratId);
+    const t = ses && ses.tratamiento_id ? tratamientos.find((x) => x.id === ses.tratamiento_id) : null;
+    const cabina = t ? t.categoria === 'cabina' : esCabina(p);
+    if (!cabina) {
       const prof = usuario.profesional_id || M.LS.get('ultimoProf', null);
       if (!prof) { M.toast('Esta sesión necesita quién la hizo: usala desde Cobro', 'error'); return; }
       item.profesional_id = prof;
     }
-    if (!confirm('¿Usar una sesión de ' + p.nombre + ' de ' + p.paciente + ' hoy?')) return;
+    if (!confirm('¿Usar una sesión de ' + (t ? t.nombre + ' (' + p.nombre + ')' : p.nombre) + ' de ' + p.paciente + ' hoy?')) return;
     window.Cola.agregar('venta', { fecha: M.hoy(), paciente_ref: p.paciente_ref,
       paciente: { ref: p.paciente_ref, nombre: p.paciente, telefono: p.telefono }, estado: 'cobrada', pagos: [], items: [item] });
     M.toast('Sesión registrada: ' + p.paciente, 'ok');
@@ -205,7 +226,7 @@
   document.addEventListener('click', (ev) => {
     const t = ev.target.closest('button');
     if (!t) return;
-    if (t.dataset.usar) usar(Number(t.dataset.usar));
+    if (t.dataset.usar) usar(Number(t.dataset.usar), t.dataset.trat ? Number(t.dataset.trat) : null);
     if (t.dataset.suelta) {
       leerForm();
       const c = cabinas.find((x) => x.id === Number(t.dataset.suelta));

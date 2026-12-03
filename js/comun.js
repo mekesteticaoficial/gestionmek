@@ -17,7 +17,11 @@
     ['efectivo', 'Efectivo'], ['transferencia', 'Transferencia'], ['debito', 'Débito'],
     ['credito', 'Crédito'], ['mercadopago', 'Mercado Pago'],
   ];
-  const nombreMedio = (m) => (m === 'giftcard' ? 'Gift card' : (MEDIOS.find((x) => x[0] === m) || [m, m || '—'])[1]);
+  // 'otro' = no entró plata: se descontó de una deuda personal de un socio
+  // (sql/19_medio_otro.sql). 'giftcard' tampoco es plata nueva.
+  const nombreMedio = (m) => (m === 'giftcard' ? 'Gift card' : m === 'otro' ? 'Otro (deuda personal)'
+    : (MEDIOS.find((x) => x[0] === m) || [m, m || '—'])[1]);
+  const SOCIOS = [['franco', 'Franco'], ['silvia', 'Silvia']];
 
   // A quién le llegó la plata (sql/11_cobros_directos.sql). destino:
   // 'franco' | 'silvia' | 'qr' (cuentas de MEK), 'p:<id>' (una profesional
@@ -27,6 +31,10 @@
   function opcionesDestino(medio, destino, profs) {
     const rec = (profs || []).filter((p) => p.recibe_pagos);
     const op = (v, t) => '<option value="' + v + '"' + (destino === v ? ' selected' : '') + '>' + esc(t) + '</option>';
+    if (medio === 'otro') {
+      // Deuda personal de quién: es lo que después se registra como su retiro.
+      return op('', '— ¿de quién era la deuda? —') + SOCIOS.map(([k, t]) => op(k, 'Deuda personal de ' + t)).join('');
+    }
     if (medio === 'transferencia') {
       return op('', '— ¿a qué cuenta? —') + CUENTAS.map(([k, t]) => op(k, t)).join('') +
         rec.map((p) => op('p:' + p.id, 'Alias ' + primerNombre(p.nombre) + ' (se le descuenta)')).join('');
@@ -39,6 +47,10 @@
     return { cuenta: destino };
   }
   function textoDestino(pago, profs) {
+    if (pago.medio === 'otro') {
+      const s = SOCIOS.find(([k]) => k === pago.cuenta);
+      return 'deuda personal de ' + (s ? s[1] : '¿quién?');
+    }
     if (pago.profesional_id) {
       const p = (profs || []).find((x) => x.id === pago.profesional_id);
       return (pago.medio === 'transferencia' ? 'a ' : 'lo cobró ') + (p ? primerNombre(p.nombre) : 'una profesional');
@@ -79,6 +91,7 @@
     { id: 'cabinas', href: 'cabinas.html', nombre: 'Cabinas' },
     { id: 'giftcards', href: 'giftcards.html', nombre: 'Gift cards' },
     { id: 'gastos', href: 'gastos.html', nombre: 'Gastos' },
+    { id: 'agenda', href: 'agenda.html', nombre: 'Agenda', admin: true },
     { id: 'liquidaciones', href: 'liquidaciones.html', nombre: 'Liquidaciones', admin: true },
     { id: 'panel', href: 'panel.html', nombre: 'Panel', admin: true },
     { id: 'acreedores', href: 'acreedores.html', nombre: 'Acreedores', admin: true },
@@ -218,7 +231,7 @@
   }
 
   window.MEK = {
-    sb, LS, MEDIOS, nombreMedio, CUENTAS, opcionesDestino, destinoAPago, textoDestino, hoy, esc, norm, plata, fechaCorta, r2, numero,
+    sb, LS, MEDIOS, nombreMedio, CUENTAS, SOCIOS, opcionesDestino, destinoAPago, textoDestino, hoy, esc, norm, plata, fechaCorta, r2, numero,
     nav, usuarioActual, requerirSesion, toast, mensaje, leerTodo, salirBoton,
   };
 })();

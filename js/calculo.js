@@ -42,6 +42,73 @@
     return best;
   }
 
+  // ---- Packs y planes (igual que fn_pack_componentes y fn_pack_valores, sql/20)
+  // De qué está hecho un pack: qué tratamiento, cuántas sesiones y cuánto
+  // vale una sesión de cada uno (el valor de referencia cargado a mano o
+  // el precio de lista a la fecha). valor_lista null = falta el dato.
+  function packComponentes(cat, packTratId, fecha) {
+    const items = (cat.packItems || []).filter((x) => x.pack_trat_id === packTratId)
+      .slice().sort((a, b) => a.orden - b.orden || a.tratamiento_id - b.tratamiento_id);
+    const nombre = (id) => {
+      const t = cat.tratamientos.find((x) => x.id === id);
+      return t ? t.nombre : '¿?';
+    };
+    if (items.length) {
+      return items.map((x) => ({
+        tratamiento_id: x.tratamiento_id, nombre: nombre(x.tratamiento_id), sesiones: x.sesiones,
+        valor_lista: x.valor_lista != null ? Number(x.valor_lista) : precioVigente(cat, x.tratamiento_id, fecha),
+      }));
+    }
+    // Pack viejo de un solo tratamiento: sale de pack_tratamiento_id.
+    const pk = cat.tratamientos.find((t) => t.id === packTratId);
+    if (!pk || !pk.pack_sesiones) return [];
+    const id = pk.pack_tratamiento_id || pk.id;
+    return [{ tratamiento_id: id, nombre: nombre(id), sesiones: pk.pack_sesiones,
+              valor_lista: precioVigente(cat, id, fecha) }];
+  }
+
+  // Reparte el precio del pack entre sus sesiones, en proporción al precio
+  // de lista de cada tratamiento. La última cierra el total exacto.
+  // Devuelve {sesiones:[{numero, tratamiento_id, valor}]} o {faltan:[nombres]}.
+  function packValores(cat, packTratId, fecha, precio) {
+    const comp = packComponentes(cat, packTratId, fecha);
+    const faltan = comp.filter((c) => c.valor_lista == null).map((c) => c.nombre);
+    if (faltan.length) return { faltan, sesiones: [] };
+    const total = comp.reduce((a, c) => a + c.valor_lista * c.sesiones, 0);
+    if (!comp.length || !(total > 0)) return { faltan: [], sesiones: [], sinArmar: true };
+    const cuantas = comp.reduce((a, c) => a + c.sesiones, 0);
+    const out = [];
+    let acum = 0;
+    comp.forEach((c) => {
+      for (let i = 0; i < c.sesiones; i++) {
+        const n = out.length + 1;
+        const valor = n === cuantas ? r2(precio - acum) : r2(c.valor_lista * precio / total);
+        acum = r2(acum + valor);
+        out.push({ numero: n, tratamiento_id: c.tratamiento_id, nombre: c.nombre, valor });
+      }
+    });
+    return { faltan: [], sesiones: out };
+  }
+
+  // La sesión que se va a consumir: la elegida, la del tratamiento que se
+  // hizo, o la primera libre (igual que registrar_venta).
+  function sesionAUsar(pk, it) {
+    // Catálogo guardado por una versión anterior de la app (todavía sin el
+    // detalle de las sesiones): se trabaja como antes, con la cuenta de
+    // cuántas le quedan.
+    if (!pk.sesiones || !pk.sesiones.length) {
+      if (!(pk.disponibles > 0)) return null;
+      return { id: null, numero: pk.sesiones_totales - pk.disponibles + 1, tratamiento_id: null, valor: null };
+    }
+    const libres = pk.sesiones.filter((s) => !s.usada).sort((a, b) => a.numero - b.numero);
+    if (it.pack_sesion_id) return libres.find((s) => s.id === it.pack_sesion_id) || null;
+    if (it.tratamiento_id) return libres.find((s) => s.tratamiento_id === it.tratamiento_id) || null;
+    return libres[0] || null;
+  }
+
+  // Un plan con más de un tratamiento: la descripción aclara qué sesión fue.
+  const packMixto = (pk) => new Set((pk.sesiones || []).map((s) => s.tratamiento_id).filter(Boolean)).size > 1;
+
   const clave = (z) => z.nombre + '|' + z.sexo;
 
   // La versión de la zona vigente a la fecha (igual que fn_zona_vigente).
@@ -138,6 +205,19 @@
         else out.lista = p * cant;
       }
       if (it.tipo === 'tratamiento' && trat.categoria !== 'cabina' && !prof) out.errores.push('Falta quién lo hizo');
+      // Vender un pack: sin el precio de alguno de sus tratamientos no se
+      // puede repartir el valor de las sesiones. Se avisa acá, no al guardar.
+      if (it.tipo === 'pack_venta') {
+        const v = packValores(cat, trat.id, fecha, out.cobrado || 0);
+        if (v.sinArmar) out.errores.push(trat.nombre + ' no tiene cargado de qué está hecho (Precios → Packs)');
+        else if (v.faltan.length) out.errores.push('Falta el precio (o el valor de referencia) de: ' + v.faltan.join(', '));
+        else {
+          out.componentes = v.sesiones;
+          if (v.sesiones.length !== trat.pack_sesiones) {
+            out.errores.push(trat.nombre + ' dice tener ' + trat.pack_sesiones + ' sesiones y sus tratamientos suman ' + v.sesiones.length);
+          }
+        }
+      }
 
     } else if (it.tipo === 'depilacion') {
       const c = cotizarDepilacion(cat, it.zona_ids || [], it.sexo, fecha);
@@ -153,14 +233,25 @@
     } else if (it.tipo === 'pack_sesion') {
       const pk = cat.packs.find((p) => p.id === it.pack_id);
       if (!pk) { out.errores.push('Pack inexistente'); return out; }
+      const ses = sesionAUsar(pk, it);
+      if (!ses) {
+        const t = it.tratamiento_id && cat.tratamientos.find((x) => x.id === it.tratamiento_id);
+        out.errores.push(t ? 'No le quedan sesiones de ' + t.nombre : 'No le quedan sesiones');
+        return out;
+      }
+      // Qué se hace en esa sesión. Los packs vendidos antes de sql/20 no lo
+      // tienen anotado: se usa el tratamiento del pack, como antes.
       const tp = cat.tratamientos.find((t) => t.id === pk.tratamiento_id);
-      trat = tp && tp.pack_tratamiento_id ? cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp;
+      trat = ses.tratamiento_id ? cat.tratamientos.find((t) => t.id === ses.tratamiento_id)
+           : (tp && tp.pack_tratamiento_id ? cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp);
       out.categoria = trat ? trat.categoria : null;
       out.cobrado = 0;
-      out.lista = r2(Number(pk.precio_pagado) / pk.sesiones_totales);
+      // Lo que vale esa sesión: con el descuento del pack ya descontado.
+      out.lista = ses.valor != null ? Number(ses.valor) : r2(Number(pk.precio_pagado) / pk.sesiones_totales);
       base = out.lista;
-      out.descripcion = pk.nombre + ' — sesión ' + (pk.sesiones_totales - pk.disponibles + 1) + '/' + pk.sesiones_totales;
-      if (pk.disponibles <= 0) out.errores.push('No le quedan sesiones');
+      out.sesion = ses;
+      out.descripcion = pk.nombre + ' — sesión ' + ses.numero + '/' + pk.sesiones_totales +
+        (packMixto(pk) && trat ? ': ' + trat.nombre : '');
       if (out.categoria !== 'cabina' && !prof) out.errores.push('Falta quién lo hizo');
 
     } else if (it.tipo === 'otro') {
@@ -234,5 +325,6 @@
   }
   function fechaCorta(f) { const [y, m, d] = f.split('-'); return d + '/' + m + '/' + y; }
 
-  global.Calculo = { precioVigente, regla, zonaVigente, zonasVigentes, cotizarDepilacion, calcularItem, margen, plata, fechaCorta, r2 };
+  global.Calculo = { precioVigente, regla, zonaVigente, zonasVigentes, cotizarDepilacion, calcularItem, margen,
+                     packComponentes, packValores, sesionAUsar, plata, fechaCorta, r2 };
 })(typeof window !== 'undefined' ? window : globalThis);

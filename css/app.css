@@ -325,3 +325,22 @@ details.anuladas summary { cursor: pointer; color: var(--suave, #777); padding: 
 /* Reloj o zona horaria mal configurados */
 .aviso-reloj { margin: 8px 16px; font-size: .9rem; }
 
+
+/* Avisos de pagos que vencen (Cobro) y agenda */
+.avisos-pago { border-color: var(--espera); background: var(--espera-suave); }
+.avisos-pago h2 { color: var(--espera); }
+.avisos-pago p { margin: 0; font-weight: 600; }
+.calendario { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.calendario .dow { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--tenue); text-align: center; padding: 2px 0; }
+.dia-celda { border: 1px solid var(--borde); border-radius: 8px; min-height: 76px; padding: 4px; background: var(--card); }
+.dia-celda.vacia { border: 0; background: transparent; }
+.dia-celda.hoy { border-color: var(--marca); background: var(--marca-suave); }
+.dia-celda .n { font-size: .78rem; color: var(--tenue); }
+.dia-celda.hoy .n { color: var(--marca); font-weight: 700; }
+.ev { display: block; width: 100%; text-align: left; border: 0; border-radius: 6px; padding: 3px 5px; margin-top: 3px;
+      font-size: .75rem; line-height: 1.2; background: var(--fondo); }
+.ev b { display: block; font-variant-numeric: tabular-nums; }
+.ev.pendiente { background: var(--espera-suave); color: var(--espera); }
+.ev.vencido { background: var(--mal-suave); color: var(--mal); }
+.ev.pagado { background: var(--ok-suave); color: var(--ok); }
+.ev.omitido { opacity: .55; text-decoration: line-through; }

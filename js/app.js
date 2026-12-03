@@ -13,7 +13,11 @@
     ['efectivo', 'Efectivo'], ['transferencia', 'Transferencia'], ['debito', 'Débito'],
     ['credito', 'Crédito'], ['mercadopago', 'Mercado Pago'],
   ];
-  const nombreMedio = (m) => (m === 'giftcard' ? 'Gift card' : (MEDIOS.find((x) => x[0] === m) || [m, m])[1]);
+  // Medio que no es plata: se descuenta de una deuda personal de un socio
+  // y se registra como su retiro (sql/19_medio_otro.sql).
+  const OTRO = ['otro', 'Otro'];
+  const nombreMedio = (m) => (m === 'giftcard' ? 'Gift card' : m === 'otro' ? 'Otro (deuda personal)'
+    : (MEDIOS.find((x) => x[0] === m) || [m, m])[1]);
 
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('mek.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -54,6 +58,11 @@
     parcial: null,             // "pagó una parte": {medio, monto}
     nombreOcasional: '',       // nombre libre cuando es "sin ficha"
     giftcards: LS.get('giftcards', []),   // gift cards con saldo (v_gift_cards)
+    // Pagos de la agenda que vencen (18_agenda_pagos.sql). Franco ve el
+    // detalle; el resto del equipo, solo que hay algo para pagar.
+    recordatorios: LS.get('recordatorios', null),
+    pagandoAviso: null,                   // {id, monto, medio, fecha}
+    avisosOcultos: LS.get('avisosOcultos', {}),   // id -> día en que se ocultó
   };
 
   // Clienta sin ficha en el dashboard (sql/09_correcciones.sql).
@@ -63,6 +72,22 @@
   // ------------------------------------------------------------------
   // Carga de datos
   // ------------------------------------------------------------------
+  // Columnas y tablas que agrega sql/20_packs.sql. Si todavía no se corrió,
+  // se cargan los packs como antes (un solo tratamiento, valor por sesión
+  // igual al precio pagado dividido las sesiones).
+  let conPackItems = true;
+  const SEL_PACKS = () => 'id,paciente_ref,nombre,tratamiento_id,precio_pagado,sesiones_totales,estado,' +
+    (conPackItems ? 'pack_sesiones(id,numero,tratamiento_id,valor,consumida_en)' : 'pack_sesiones(consumida_en)');
+  const armarPacks = (data) => data.map((p) => ({
+    id: p.id, paciente_ref: p.paciente_ref, nombre: p.nombre, tratamiento_id: p.tratamiento_id,
+    precio_pagado: p.precio_pagado, sesiones_totales: p.sesiones_totales,
+    disponibles: p.pack_sesiones.filter((s) => !s.consumida_en).length,
+    sesiones: p.pack_sesiones.map((s, i) => ({
+      id: s.id, numero: s.numero != null ? s.numero : i + 1, tratamiento_id: s.tratamiento_id || null,
+      valor: s.valor != null ? Number(s.valor) : null, usada: !!s.consumida_en,
+    })).sort((a, b) => a.numero - b.numero),
+  }));
+
   async function cargarCatalogo() {
     const q = (t, sel) => sb.from(t).select(sel || '*');
     const res = await Promise.all([
@@ -75,20 +100,23 @@
       q('promo_zonas'),
       q('escala_depilacion').order('posicion'),
       q('productos').eq('activo', true).eq('tipo', 'reventa').order('nombre'),
-      q('packs', 'id,paciente_ref,nombre,tratamiento_id,precio_pagado,sesiones_totales,estado,pack_sesiones(consumida_en)')
-        .eq('estado', 'activo'),
+      q('packs', SEL_PACKS()).eq('estado', 'activo'),
+      conPackItems ? q('pack_items') : Promise.resolve({ data: [] }),
     ]);
     const err = res.find((r) => r.error);
-    if (err) throw err.error;
-    const [prof, trat, prec, reg, zon, pro, pz, esc_, prod, packs] = res.map((r) => r.data);
+    if (err) {
+      // Sin 20_packs.sql todavía: se sigue como antes.
+      if (conPackItems && /pack_items|pack_sesiones|column/.test(err.error.message || '')) {
+        conPackItems = false;
+        return cargarCatalogo();
+      }
+      throw err.error;
+    }
+    const [prof, trat, prec, reg, zon, pro, pz, esc_, prod, packs, packItems] = res.map((r) => r.data);
     S.cat = {
       profesionales: prof, tratamientos: trat, precios: prec, reglas: reg, zonas: zon,
       promos: pro, promoZonas: pz, escala: esc_, productos: prod,
-      packs: packs.map((p) => ({
-        id: p.id, paciente_ref: p.paciente_ref, nombre: p.nombre, tratamiento_id: p.tratamiento_id,
-        precio_pagado: p.precio_pagado, sesiones_totales: p.sesiones_totales,
-        disponibles: p.pack_sesiones.filter((s) => !s.consumida_en).length,
-      })),
+      packs: armarPacks(packs), packItems: packItems || [],
       cargado: new Date().toISOString(),
     };
     LS.set('catalogo', S.cat);
@@ -98,14 +126,9 @@
   // cambia poco: se recarga al abrir y con "Recargar precios y catálogo".
   async function cargarPacks() {
     if (!S.cat) return cargarCatalogo();
-    const { data, error } = await sb.from('packs')
-      .select('id,paciente_ref,nombre,tratamiento_id,precio_pagado,sesiones_totales,estado,pack_sesiones(consumida_en)').eq('estado', 'activo');
+    const { data, error } = await sb.from('packs').select(SEL_PACKS()).eq('estado', 'activo');
     if (error) throw error;
-    S.cat.packs = data.map((p) => ({
-      id: p.id, paciente_ref: p.paciente_ref, nombre: p.nombre, tratamiento_id: p.tratamiento_id,
-      precio_pagado: p.precio_pagado, sesiones_totales: p.sesiones_totales,
-      disponibles: p.pack_sesiones.filter((s) => !s.consumida_en).length,
-    }));
+    S.cat.packs = armarPacks(data);
     LS.set('catalogo', S.cat);
   }
 
@@ -210,11 +233,21 @@
     LS.set('giftcards', S.giftcards);
   }
 
+  // Recordatorios de pagos. Lo que devuelve depende del rol: lo decide la
+  // base (recordatorios_pagos en sql/18), no esta pantalla.
+  async function cargarRecordatorios() {
+    if (!navigator.onLine) return;
+    const { data, error } = await sb.rpc('recordatorios_pagos');
+    if (error) return;   // sin el 18 todavía: no hay agenda
+    S.recordatorios = data;
+    LS.set('recordatorios', data);
+  }
+
   async function refrescar() {
     if (!navigator.onLine) { render(); return; }
     try {
       await window.Cola.procesar(sb);
-      await Promise.all([cargarCatalogo(), cargarVentas(), cargarTurnos(), cargarGiftcards()]);
+      await Promise.all([cargarCatalogo(), cargarVentas(), cargarTurnos(), cargarGiftcards(), cargarRecordatorios()]);
     } catch (e) {
       toast('No se pudo actualizar: ' + (e.message || e), 'error');
     }
@@ -284,7 +317,7 @@
     render();
     if (!navigator.onLine) return;
     try {
-      await Promise.all([cargarCatalogo(), cargarPacientesEspejo(), cargarVentas(), cargarGiftcards()]);
+      await Promise.all([cargarCatalogo(), cargarPacientesEspejo(), cargarVentas(), cargarGiftcards(), cargarRecordatorios()]);
     } catch (e) {
       toast('No se pudo cargar todo: ' + (e.message || e), 'error');
     }
@@ -388,7 +421,7 @@
 
   // pacRef: de quién es la venta, para mostrar primero sus gift cards.
   function htmlPagos(pagos, total, prefijo, pacRef) {
-    const medios = MEDIOS.concat(S.giftcards.length ? [['giftcard', '🎁 Gift card']] : []);
+    const medios = MEDIOS.concat(S.giftcards.length ? [['giftcard', '🎁 Gift card']] : []).concat([OTRO]);
     const filas = pagos.map((p, i) => {
       const ultimo = i === pagos.length - 1 && pagos.length > 1;
       return '<div class="pago">' +
@@ -396,7 +429,7 @@
           '<button type="button" class="medio' + (p.medio === k ? ' activo' : '') + '" data-' + prefijo + 'medio="' + i +
           '" data-valor="' + k + '">' + n + '</button>').join('') + '</div>' +
         (p.medio === 'giftcard' ? htmlGift(p, 'data-' + prefijo + 'gift="' + i + '"', pacRef)
-                                : htmlDestino(p, 'data-' + prefijo + 'destino="' + i + '"')) +
+                                : htmlDestino(p, 'data-' + prefijo + 'destino="' + i + '"', prefijo, i)) +
         (pagos.length > 1 ? '<label class="monto">$ <input type="number" inputmode="decimal" min="0" data-' + prefijo +
           'monto="' + i + '" value="' + (p.monto == null ? '' : p.monto) + '"' + (ultimo ? ' readonly title="Se calcula solo: lo que falta"' : '') +
           '></label>' + '<button type="button" class="link" data-' + prefijo + 'sacar="' + i + '">sacar</button>' : '') +
@@ -408,9 +441,19 @@
 
   // ¿A quién le llegó? Obligatorio en transferencias; en los demás medios,
   // solo si hay profesionales que cobran (Juan Cruz, Daniela, Yael).
-  function htmlDestino(p, attr) {
+  function htmlDestino(p, attr, prefijo, i) {
     if (!p.medio || !S.cat) return '';
     const profs = S.cat.profesionales || [];
+    // 'otro': no entró plata. Se pide de quién era la deuda personal y el
+    // motivo, y queda registrado como su retiro de socio (sql/19).
+    if (p.medio === 'otro') {
+      const nAttr = prefijo !== undefined ? 'data-' + prefijo + 'nota="' + i + '"' : 'id="parcialNota"';
+      return '<label class="destino' + (!p.destino ? ' falta' : '') + '">No entró plata: ' +
+        '<select ' + attr + '>' + window.MEK.opcionesDestino('otro', p.destino || '', profs) + '</select></label>' +
+        '<label class="nota">Motivo (queda registrado) <input type="text" ' + nAttr +
+        ' value="' + esc(p.nota || '') + '" placeholder="Ej.: le debía la rifa del jardín"></label>' +
+        '<div class="tenue">Se registra como retiro de socio: la caja no cuenta esta plata.</div>';
+    }
     if (p.medio !== 'transferencia' && !profs.some((x) => x.recibe_pagos)) return '';
     return '<label class="destino' + (p.medio === 'transferencia' && !p.destino ? ' falta' : '') + '">' +
       (p.medio === 'transferencia' ? 'Fue a ' : 'Recibió ') +
@@ -427,7 +470,8 @@
   }
   const pagoPayload = (x) => (x.medio === 'giftcard'
     ? { medio: 'giftcard', monto: Number(x.monto), gift_card_id: x.gift }
-    : Object.assign({ medio: x.medio, monto: Number(x.monto) }, window.MEK.destinoAPago(x.destino || '')));
+    : Object.assign({ medio: x.medio, monto: Number(x.monto) }, window.MEK.destinoAPago(x.destino || ''),
+                    x.medio === 'otro' ? { nota: (x.nota || '').trim() } : {}));
 
   // En pagos divididos, el último medio se completa con lo que falta.
   function ajustarPagos(pagos, total) {
@@ -440,6 +484,8 @@
     if (total === 0) return null;
     if (pagos.some((p) => !p.medio)) return 'Elegí el medio de pago';
     if (pagos.some((p) => p.medio === 'transferencia' && !p.destino)) return 'Elegí a qué cuenta fue la transferencia';
+    if (pagos.some((p) => p.medio === 'otro' && !p.destino)) return 'En "otro" elegí de quién era la deuda personal';
+    if (pagos.some((p) => p.medio === 'otro' && !(p.nota || '').trim())) return 'En "otro" escribí el motivo: queda registrado';
     if (pagos.some((p) => p.medio === 'giftcard' && !p.gift)) return 'Elegí qué gift card usa';
     for (const p of pagos.filter((x) => x.medio === 'giftcard')) {
       const g = S.giftcards.find((x) => x.id === p.gift);
@@ -480,6 +526,8 @@
     const debe = pa && Number(pa.monto) > 0 ? C.r2(total - Number(pa.monto)) : null;
     const errParcial = pa && (!pa.medio ? 'Elegí con qué pagó'
       : pa.medio === 'transferencia' && !pa.destino ? 'Elegí a qué cuenta fue la transferencia'
+      : pa.medio === 'otro' && !pa.destino ? 'Elegí de quién era la deuda personal'
+      : pa.medio === 'otro' && !(pa.nota || '').trim() ? 'Escribí el motivo del descuento'
       : !(Number(pa.monto) > 0) ? 'Escribí cuánto pagó'
       : debe <= 0 ? 'Si pagó todo, usá "Cobrar"' : null);
 
@@ -487,7 +535,7 @@
       '<div class="total"><span>Total</span><b>' + plata(total) + '</b></div>' +
       (total > 0 && !pa ? '<div class="pagos">' + htmlPagos(S.pagos, total, 't', S.paciente && S.paciente.ref) + '</div>' : '') +
       (pa ? '<div class="pagos parcial"><b>Pagó una parte</b>' +
-        '<div class="medios">' + MEDIOS.map(([k, n]) => '<button type="button" class="medio' + (pa.medio === k ? ' activo' : '') +
+        '<div class="medios">' + MEDIOS.concat([OTRO]).map(([k, n]) => '<button type="button" class="medio' + (pa.medio === k ? ' activo' : '') +
           '" data-pmedio="' + k + '">' + n + '</button>').join('') + '</div>' +
         htmlDestino(pa, 'id="parcialDestino"') +
         '<label class="monto">Pagó $ <input type="number" inputmode="decimal" min="0" id="parcialMonto" value="' + (pa.monto == null ? '' : esc(pa.monto)) + '"></label>' +
@@ -515,6 +563,28 @@
       (pa && errParcial && !errores && !faltaPaciente ? '<div class="tenue centro">' + esc(errParcial) + '</div>' : '') +
       (!pa && errPago && !errores && !faltaPaciente && total > 0 ? '<div class="tenue centro">' + esc(errPago) + '</div>' : '');
     renderBarraMovil(total);
+  }
+
+  // El motivo de 'otro' se escribe sin redibujar: hay que habilitar el
+  // botón a mano cuando ya está completo.
+  function habilitarCobrar() {
+    const b = $('#btnCobrar');
+    if (!b) return;
+    const { filas, total } = calcular();
+    b.disabled = filas.some((f) => f.r.errores.length) || !S.paciente || !!validarPagos(S.pagos, total);
+  }
+  function habilitarCobrarPend() {
+    const b = document.querySelector('[data-cobrarpend]');
+    if (!b) return;
+    const v = buscarVentaPend(S.cobrandoPendiente);
+    if (v) b.disabled = !!validarPagos(S.pagosPendiente, C.r2(v.total));
+  }
+  function habilitarParcial() {
+    const b = $('#btnParcial');
+    if (!b) return;
+    const pa = S.parcial;
+    b.disabled = b.dataset.bloqueado === '1' || !pa.medio || !(Number(pa.monto) > 0) ||
+      (pa.medio === 'otro' && (!pa.destino || !(pa.nota || '').trim()));
   }
 
   function renderBarraMovil(total) {
@@ -598,12 +668,17 @@
   }
 
   // Un toque: consume una sesión del pack y la registra ya.
-  function usarSesion(packId) {
+  function usarSesion(packId, tratId) {
     const pk = S.cat.packs.find((p) => p.id === packId);
     if (!pk || pk.disponibles <= 0) return;
-    const tp = S.cat.tratamientos.find((t) => t.id === pk.tratamiento_id);
-    const ts = tp && tp.pack_tratamiento_id ? S.cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp;
     const item = { tipo: 'pack_sesion', pack_id: pk.id, cantidad: 1 };
+    if (tratId) item.tratamiento_id = tratId;
+    // Qué se hace en la sesión que se va a consumir (para saber si lleva
+    // profesional: la cabina no).
+    const ses = C.sesionAUsar(pk, item);
+    const tp = S.cat.tratamientos.find((t) => t.id === pk.tratamiento_id);
+    const ts = ses && ses.tratamiento_id ? S.cat.tratamientos.find((t) => t.id === ses.tratamiento_id)
+      : (tp && tp.pack_tratamiento_id ? S.cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp);
     if (!ts || ts.categoria !== 'cabina') {
       const prof = profDefault();
       if (!prof) { toast('Elegí quién hizo la sesión (en el menú de profesional del ticket)', 'error'); return; }
@@ -614,6 +689,9 @@
     const venta = nuevaVenta('cobrada', [item], []);
     const op = window.Cola.agregar('venta', venta);
     S.turno = null;   // si venía de un turno, la sesión del pack lo cierra
+    // Se marca usada acá mismo: el próximo toque agarra la que sigue.
+    const usada = r.sesion && pk.sesiones.find((x) => x.numero === r.sesion.numero);
+    if (usada) usada.usada = true;
     pk.disponibles--;
     LS.set('catalogo', S.cat);
     render();
@@ -621,6 +699,7 @@
       texto: 'Deshacer',
       accion: () => {
         window.Cola.agregar('anular', { client_id: op.payload.client_id, motivo: 'Sesión cargada por error (deshacer)' });
+        if (usada) usada.usada = false;
         pk.disponibles++;
         LS.set('catalogo', S.cat);
         render();
@@ -639,6 +718,34 @@
     if (!palabras.length) return [];
     return S.pacientes.filter((p) => { const n = norm(p.nombre); return p.ref !== OCASIONAL && palabras.every((w) => n.includes(w)); })
       .sort((a, b) => a.nombre.localeCompare(b.nombre)).slice(0, 8);
+  }
+
+  // Qué le queda de cada tratamiento. En un plan mixto (3 Criolipólisis +
+  // 3 Liposonix) hay un botón por tratamiento: se elige qué se hizo hoy.
+  function pendientesPack(p) {
+    const libres = (p.sesiones || []).filter((s) => !s.usada);
+    const grupos = [];
+    libres.forEach((s) => {
+      const g = grupos.find((x) => x.tratamiento_id === s.tratamiento_id);
+      if (g) g.libres++;
+      else grupos.push({ tratamiento_id: s.tratamiento_id, libres: 1 });
+    });
+    return grupos.map((g) => {
+      const t = g.tratamiento_id && S.cat.tratamientos.find((x) => x.id === g.tratamiento_id);
+      return Object.assign(g, { nombre: t ? t.nombre : null });
+    });
+  }
+
+  function botonesSesion(p) {
+    const gr = pendientesPack(p);
+    const uno = (g, titulo, detalle) => '<button type="button" class="pack" data-sesion="' + p.id + '"' +
+      (g && g.tratamiento_id ? ' data-trat="' + g.tratamiento_id + '"' : '') +
+      '><span>' + esc(p.nombre) + '</span><b>' + esc(titulo) + '</b><small>' + esc(detalle) + '</small></button>';
+    if (gr.length <= 1) {
+      return uno(gr[0], 'Usar sesión', p.disponibles + ' de ' + p.sesiones_totales + ' disponibles');
+    }
+    return gr.map((g) => uno(g, 'Usar ' + (g.nombre || 'sesión'),
+      (g.libres === 1 ? 'le queda 1' : 'le quedan ' + g.libres) + ' de ' + p.sesiones_totales + ' en el plan')).join('');
   }
 
   function renderPaciente() {
@@ -663,8 +770,7 @@
     box.innerHTML = '<div class="paciente"><b>' + esc(S.paciente.nombre) + '</b>' +
       '<button type="button" class="link" id="cambiarPaciente">cambiar</button></div>' +
       (packs.length ? '<div class="packs">' + packs.map((p) =>
-        '<div><button type="button" class="pack" data-sesion="' + p.id + '"><span>' + esc(p.nombre) + '</span>' +
-        '<b>Usar sesión</b><small>' + p.disponibles + ' de ' + p.sesiones_totales + ' disponibles</small></button>' +
+        '<div>' + botonesSesion(p) +
         '<button type="button" class="link" data-transferir="' + p.id + '">transferir a otra paciente</button></div>').join('') +
         '</div>' : '') +
       (tr ? '<div class="card" style="margin-top:8px"><b>Transferir ' + esc(tr.nombre) + ' (' + tr.disponibles + ' sesiones)</b>' +
@@ -837,6 +943,96 @@
   function operacionesSobre(v) {
     return window.Cola.leer().filter((o) => (o.tipo === 'cobrar' || o.tipo === 'anular' || o.tipo === 'a_deudores') &&
       ((v.id && o.payload.venta_id === v.id) || (v.client_id && o.payload.client_id === v.client_id)));
+  }
+
+  // ------------------------------------------------------------------
+  // Pagos de la agenda que vencen
+  // ------------------------------------------------------------------
+  const CATS_PANTALLA = { deuda: ['acreedores.html', 'Acreedores'], compra: ['compras.html', 'Compras'] };
+
+  function textoVence(dias) {
+    if (dias === 0) return 'vence hoy';
+    if (dias < 0) return dias === -1 ? 'venció ayer' : 'vencido hace ' + (-dias) + ' días';
+    return dias === 1 ? 'vence mañana' : 'vence en ' + dias + ' días';
+  }
+
+  function avisosVisibles() {
+    const r = S.recordatorios;
+    if (!r || !r.detalle) return [];
+    return (r.avisos || []).filter((a) => S.avisosOcultos[a.origen + ':' + a.id] !== hoy());
+  }
+
+  function renderRecordatorios() {
+    const el = $('#recordatorios');
+    if (!el) return;
+    const r = S.recordatorios;
+    if (!r) { el.hidden = true; return; }
+
+    // Sin detalle (no es Franco): solo el aviso, sin montos ni conceptos.
+    if (!r.detalle) {
+      const n = (r.vencidos || 0) + (r.hoy_vencen || 0);
+      el.hidden = !n;
+      if (!n) return;
+      el.innerHTML = '<h2>Pagos para hacer</h2><p>' +
+        (n === 1 ? 'Hoy hay un pago para hacer' : 'Hoy hay ' + n + ' pagos para hacer') +
+        (r.vencidos ? ' (' + r.vencidos + ' ya vencido' + (r.vencidos > 1 ? 's' : '') + ')' : '') +
+        '. Avisale a Franco.</p>';
+      return;
+    }
+
+    const lista = avisosVisibles();
+    el.hidden = !lista.length;
+    if (!lista.length) return;
+    el.innerHTML = '<div class="titulo-fila"><h2>Pagos para hacer (' + lista.length + ')</h2>' +
+      '<a href="agenda.html">ver la agenda</a></div>' +
+      lista.map((a) => {
+        const key = a.origen + ':' + a.id;
+        const pag = S.pagandoAviso && S.pagandoAviso.key === key ? S.pagandoAviso : null;
+        const pantalla = CATS_PANTALLA[a.origen];
+        return '<div class="pend"><div class="pend-top"><div><b>' + esc(a.concepto) + '</b>' +
+          ' <span class="pill ' + (a.dias <= 0 ? 'mal' : 'espera') + '">' + textoVence(a.dias) + '</span>' +
+          '<div class="tenue">' + esc(a.categoria) + ' · ' + C.fechaCorta(a.vence) +
+          (a.proveedor ? ' · ' + esc(a.proveedor) : '') + (a.nota ? '<br>' + esc(a.nota) : '') + '</div></div>' +
+          '<b>' + (a.monto == null ? '<span class="tenue">sin dato</span>' : plata(a.monto)) + '</b></div>' +
+          (pantalla
+            ? '<div class="acciones fila"><a href="' + pantalla[0] + '">Pagarlo en ' + pantalla[1] + '</a></div>'
+            : pag
+              ? '<div class="form" style="margin-top:8px">' +
+                  '<label>Monto $ <input type="number" inputmode="decimal" min="0" step="0.01" id="avisoMonto" value="' +
+                    (pag.monto == null ? '' : esc(pag.monto)) + '"></label>' +
+                  '<label>Fecha <input type="date" id="avisoFecha2" value="' + esc(pag.fecha) + '"></label></div>' +
+                '<div class="medios" style="margin-top:8px">' + MEDIOS.map(([k, n]) =>
+                  '<button type="button" class="medio' + (pag.medio === k ? ' activo' : '') + '" data-aviso-medio="' + k + '">' + n + '</button>').join('') +
+                '</div>' +
+                '<div class="acciones fila"><button type="button" class="primario" data-aviso-ok="' + key + '">Registrar el pago</button>' +
+                  '<button type="button" class="link" data-aviso-cancelar>cancelar</button></div>'
+              : '<div class="acciones fila"><button type="button" class="primario" data-aviso-pagar="' + key + '">Lo pagué</button>' +
+                  '<button type="button" class="link" data-aviso-ocultar="' + key + '">hoy no</button></div>') +
+          '</div>';
+      }).join('');
+  }
+
+  // Registra el pago como gasto, por la cola: sin internet espera y sube
+  // solo. La base lo vincula al vencimiento y lo marca pagado (sql/18).
+  function pagarAviso(key) {
+    const pag = S.pagandoAviso;
+    const a = avisosVisibles().find((x) => x.origen + ':' + x.id === key);
+    if (!pag || !a) return;
+    const monto = pag.monto == null ? null : Number(pag.monto);
+    if (!(monto > 0)) { toast('Escribí cuánto se pagó', 'error'); return; }
+    if (!pag.medio) { toast('Elegí con qué se pagó', 'error'); return; }
+    window.Cola.agregar('gasto', {
+      fecha: pag.fecha, tipo: a.tipo || 'costo_operativo', categoria: a.categoria,
+      descripcion: a.concepto, monto, medio: pag.medio, ocurrencia_id: a.id,
+      proveedor: a.proveedor || undefined,
+    });
+    S.pagandoAviso = null;
+    // Se saca de la lista hasta que la base confirme (ahí deja de venir).
+    S.avisosOcultos[key] = hoy();
+    LS.set('avisosOcultos', S.avisosOcultos);
+    render();
+    toast(a.concepto + ' pagado: ' + plata(monto) + (navigator.onLine ? '' : ' (sin conexión: se sube solo)'), 'ok');
+    subir();
   }
 
   function renderBandeja() {
@@ -1030,6 +1226,7 @@
     if (!S.usuario) return;
     renderAvisoFecha();
     renderSync();
+    renderRecordatorios();
     renderTurnos();
     renderBandeja();
     renderPaciente();
@@ -1135,7 +1332,22 @@
     if (d.transferir) { S.transfiriendo = Number(d.transferir); S.buscarDestino = ''; renderPaciente(); $('#buscarDestino').focus(); return; }
     if (t.id === 'cancelarTransf') { S.transfiriendo = null; renderPaciente(); return; }
     if (d.destino) { transferir(S.transfiriendo, d.destino); return; }
-    if (d.sesion) { usarSesion(Number(d.sesion)); return; }
+    if (d.avisoPagar) {
+      const a = avisosVisibles().find((x) => x.origen + ':' + x.id === d.avisoPagar);
+      S.pagandoAviso = { key: d.avisoPagar, monto: a && a.monto != null ? Number(a.monto) : null, medio: null, fecha: hoy() };
+      renderRecordatorios();
+      return;
+    }
+    if (d.avisoCancelar !== undefined) { S.pagandoAviso = null; renderRecordatorios(); return; }
+    if (d.avisoMedio) { S.pagandoAviso.medio = d.avisoMedio; renderRecordatorios(); return; }
+    if (d.avisoOk) { pagarAviso(d.avisoOk); return; }
+    if (d.avisoOcultar) {
+      S.avisosOcultos[d.avisoOcultar] = hoy();
+      LS.set('avisosOcultos', S.avisosOcultos);
+      renderRecordatorios();
+      return;
+    }
+    if (d.sesion) { usarSesion(Number(d.sesion), d.trat ? Number(d.trat) : null); return; }
     if (d.tab) { S.tab = d.tab; renderCatalogo(); return; }
 
     if (d.trat) {
@@ -1300,6 +1512,13 @@
     if (d.tgift !== undefined) { S.pagos[Number(d.tgift)].gift = t.value ? Number(t.value) : null; renderTicket(); return; }
     if (d.bgift !== undefined) { S.pagosPendiente[Number(d.bgift)].gift = t.value ? Number(t.value) : null; renderBandeja(); return; }
     if (d.bdestino !== undefined) { S.pagosPendiente[Number(d.bdestino)].destino = t.value; renderBandeja(); return; }
+    // Motivo del descuento con 'otro': se guarda sin redibujar, así no se
+    // pierde el foco mientras se escribe.
+    if (d.tnota !== undefined) { S.pagos[Number(d.tnota)].nota = t.value; habilitarCobrar(); return; }
+    if (d.bnota !== undefined) { S.pagosPendiente[Number(d.bnota)].nota = t.value; habilitarCobrarPend(); return; }
+    if (t.id === 'parcialNota') { S.parcial.nota = t.value; habilitarParcial(); return; }
+    if (t.id === 'avisoMonto') { S.pagandoAviso.monto = t.value.trim() === '' ? null : Number(t.value.replace(',', '.')); return; }
+    if (t.id === 'avisoFecha2') { S.pagandoAviso.fecha = t.value; return; }
     if (t.id === 'parcialDestino') { S.parcial.destino = t.value; renderTicket(); return; }
     if (t.id === 'parcialMonto') {
       // Se actualiza en el lugar, sin redibujar: si no, el clic en

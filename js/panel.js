@@ -40,6 +40,8 @@
       data.caja.directo = c.directo || [];
       data.caja.giftcards = Number(c.giftcards || 0);
       data.caja.pagado_con_giftcard = Number(c.pagado_con_giftcard || 0);
+      // Descontado con 'otro': no es plata (sql/19_medio_otro.sql).
+      data.caja.descontado_otro = c.descontado_otro || [];
       data.caja.entradas = M.r2(Number(c.cobros) + Number(c.prestamos) + data.caja.de_profesionales + data.caja.giftcards);
       data.caja.movimiento = M.r2(data.caja.entradas - Number(data.caja.salidas));
       data.caja.a_cuenta = c.a_cuenta;
@@ -162,6 +164,8 @@
           '<tr class="total"><td>Total</td><td class="num">' + P(c.entradas) + '</td></tr>' : '<tr><td class="tenue">Sin pagos.</td></tr>') +
         (Number(c.a_cuenta) ? '<tr><td colspan="2" class="tenue">Incluye ' + P(c.a_cuenta) + ' de pagos a cuenta de deudoras.</td></tr>' : '') +
         (c.pagado_con_giftcard ? '<tr><td colspan="2" class="tenue">Además se usaron ' + P(c.pagado_con_giftcard) + ' de gift cards (no es plata nueva: entró cuando se vendieron).</td></tr>' : '') +
+        ((c.descontado_otro || []).length ? '<tr><td colspan="2" class="tenue">No entró plata, se descontó de una deuda personal (queda como retiro de socio): ' +
+          c.descontado_otro.map((x) => M.esc(M.textoDestino({ medio: 'otro', cuenta: x.cuenta })) + ' ' + P(x.monto)).join(' · ') + '</td></tr>' : '') +
         ((c.directo || []).length ? '<tr><td colspan="2" class="tenue">No entraron a MEK (los cobraron directo y se les descuenta en la liquidación): ' +
           c.directo.map((x) => M.esc(x.profesional) + ' ' + P(x.monto)).join(' · ') + '</td></tr>' : '') +
         '</tbody></table></div>' +

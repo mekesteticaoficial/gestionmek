@@ -66,12 +66,24 @@
   }
 
   function htmlPagos(conMonto) {
-    return '<div class="pagos">' + pagos.map((p, i) => '<div class="pago"><div class="medios">' + M.MEDIOS.map(([k, n]) =>
+    // 'otro' = no entró plata: se descontó de una deuda personal de un
+    // socio y queda como su retiro (sql/19_medio_otro.sql).
+    const medios = M.MEDIOS.concat([['otro', 'Otro']]);
+    return '<div class="pagos">' + pagos.map((p, i) => '<div class="pago"><div class="medios">' + medios.map(([k, n]) =>
       '<button type="button" class="medio' + (p.medio === k ? ' activo' : '') + '" data-medio="' + i + '" data-valor="' + k + '">' + n + '</button>').join('') +
       '</div>' + (conMonto || pagos.length > 1 ? '<label class="monto">$ <input type="number" min="0" step="0.01" inputmode="decimal" data-monto="' + i + '" value="' + (p.monto ?? '') + '"' +
-      (!conMonto && i === pagos.length - 1 ? ' readonly title="Lo que falta"' : '') + '></label>' : '') + '</div>').join('') +
+      (!conMonto && i === pagos.length - 1 ? ' readonly title="Lo que falta"' : '') + '></label>' : '') +
+      (p.medio === 'otro'
+        ? '<label class="destino' + (!p.destino ? ' falta' : '') + '">No entró plata: <select data-destino="' + i + '">' +
+            M.opcionesDestino('otro', p.destino || '', []) + '</select></label>' +
+          '<label class="nota">Motivo (queda registrado) <input type="text" data-nota="' + i + '" value="' + M.esc(p.nota || '') +
+            '" placeholder="Ej.: Silvia le debía la rifa"></label>'
+        : '') + '</div>').join('') +
       '<button type="button" class="link" data-dividir>' + (pagos.length > 1 ? '+ otro medio' : 'Pagó con dos medios') + '</button></div>';
   }
+
+  const pagoPayload = (p) => Object.assign({ medio: p.medio, monto: Number(p.monto) },
+    M.destinoAPago(p.destino || ''), p.medio === 'otro' ? { nota: (p.nota || '').trim() } : {});
 
   function ajustar(t) {
     if (pagos.length === 1) { pagos[0].monto = t; return; }
@@ -176,6 +188,8 @@
 
   function validarPagos(maximo, exacto) {
     if (pagos.some((p) => !p.medio)) return 'Elegí el medio de pago';
+    if (pagos.some((p) => p.medio === 'otro' && !p.destino)) return 'En "otro" elegí de quién era la deuda personal';
+    if (pagos.some((p) => p.medio === 'otro' && !(p.nota || '').trim())) return 'En "otro" escribí el motivo: queda registrado';
     const suma = M.r2(pagos.reduce((a, p) => a + (Number(p.monto) || 0), 0));
     if (pagos.some((p) => !(Number(p.monto) > 0))) return 'Falta el monto';
     if (exacto && suma !== maximo) return 'Los pagos suman ' + M.plata(suma) + ' y falta ' + M.plata(maximo);
@@ -210,7 +224,7 @@
       const debe = M.r2(g.reduce((a, v) => a + saldo(v), 0) - aCuentaEnCola(d.guardarcuenta));
       const e = validarPagos(debe, false);
       if (e) { M.toast(e, 'error'); return; }
-      const ps = pagos.map((p) => ({ medio: p.medio, monto: Number(p.monto) }));
+      const ps = pagos.map(pagoPayload);
       const monto = M.r2(ps.reduce((a, p) => a + p.monto, 0));
       window.Cola.agregar('pago_cuenta', { paciente_ref: d.guardarcuenta, fecha: M.hoy(), pagos: ps });
       abierto = null;
@@ -235,7 +249,7 @@
       const e = validarPagos(falta, true);
       if (e) { M.toast(e, 'error'); return; }
       const k = clave(d.cobrar);
-      const ps = pagos.map((p) => ({ medio: p.medio, monto: Number(p.monto) }));
+      const ps = pagos.map(pagoPayload);
       if (!(k.client_id && window.Cola.cobrarEnCola(k.client_id, ps))) window.Cola.agregar('cobrar', Object.assign(k, { pagos: ps }));
       abierto = null;
       M.toast('Cobrado ' + M.plata(falta) + ' a ' + v.nombre, 'ok');
@@ -256,6 +270,7 @@
 
   document.addEventListener('change', (ev) => {
     const t = ev.target, d = t.dataset;
+    if (d.destino !== undefined) { pagos[Number(d.destino)].destino = t.value; render(); return; }
     if (d.monto !== undefined) {
       pagos[Number(d.monto)].monto = M.numero(t.value);
       if (abierto && abierto.tipo === 'cobrar') ajustar(saldo(buscarVenta(abierto.key)));
@@ -267,6 +282,8 @@
   });
   document.addEventListener('input', (ev) => {
     const t = ev.target;
+    // El motivo de 'otro' se guarda sin redibujar: no se pierde el foco.
+    if (t.dataset.nota !== undefined) { pagos[Number(t.dataset.nota)].nota = t.value; return; }
     if (t.id === 'buscar') render();
     if (t.id === 'nuevaBuscar') {
       nueva.buscar = t.value;

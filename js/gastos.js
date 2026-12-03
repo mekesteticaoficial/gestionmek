@@ -187,6 +187,8 @@
         return '<tr class="' + (anul ? 'anulado' : '') + '"><td>' + M.fechaCorta(g.fecha) + '</td><td>' + M.esc(TIPOS[g.tipo] || g.tipo) +
           '</td><td>' + M.esc(g.categoria) + '</td><td>' + M.esc([g.proveedor, g.descripcion].filter(Boolean).join(' · ')) +
           (g.comprobante && !g.enCola ? ' <button type="button" class="link" data-ver="' + M.esc(g.comprobante) + '" title="Ver la factura">📎 factura</button>' : '') +
+          (g.ocurrencia_id ? ' <span class="pill">de la agenda</span>' : '') +
+          (g.venta_pago_id ? ' <span class="pill">descontado con "otro" en un cobro</span>' : '') +
           (g.anulado_motivo ? '<div class="tenue">Anulado: ' + M.esc(g.anulado_motivo) + '</div>' : '') +
           (g.enCola ? ' <span class="pill ' + (g.error ? 'mal' : 'espera') + '">' + (g.error ? 'error: ' + M.esc(g.error) : 'sin sincronizar') + '</span>' : '') +
           '</td><td>' + M.esc(g.medio ? M.nombreMedio(g.medio) : '—') + '</td><td class="num">' + M.plata(g.monto) + '</td><td>' +

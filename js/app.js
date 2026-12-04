@@ -339,7 +339,9 @@
     it.uid = ++uidSeq;
     it.cantidad = it.cantidad || 1;
     it.costo_insumo = null;
-    if (it.precio_cobrado === undefined) it.precio_cobrado = precioLista(it);  // variable: null, hay que escribirlo
+    // Una sesión de pack no cobra: se pagó al comprar el plan.
+    if (it.tipo === 'pack_sesion') it.precio_cobrado = 0;
+    else if (it.precio_cobrado === undefined) it.precio_cobrado = precioLista(it);  // variable: null, hay que escribirlo
     S.items.push(it);
     render();
     const inp = document.querySelector('[data-precio="' + it.uid + '"]');
@@ -355,9 +357,23 @@
 
   function necesitaProf(it) {
     if (it.tipo === 'depilacion') return true;
+    // Sesión de un plan: la atiende quien la atienda, y puede ser otra
+    // persona en cada sesión. Si no es cabina, hay que elegirla.
+    if (it.tipo === 'pack_sesion') return tratDeSesion(it) ? tratDeSesion(it).categoria !== 'cabina' : false;
     if (it.tipo !== 'tratamiento') return false;
     const t = S.cat.tratamientos.find((x) => x.id === it.tratamiento_id);
     return t && t.categoria !== 'cabina';
+  }
+
+  // Qué tratamiento es la sesión que se va a consumir (para saber si lleva
+  // profesional y cuánto vale).
+  function tratDeSesion(it) {
+    const pk = S.cat.packs.find((p) => p.id === it.pack_id);
+    if (!pk) return null;
+    const ses = C.sesionAUsar(pk, it);
+    const tp = S.cat.tratamientos.find((t) => t.id === pk.tratamiento_id);
+    if (ses && ses.tratamiento_id) return S.cat.tratamientos.find((t) => t.id === ses.tratamiento_id) || null;
+    return (tp && tp.pack_tratamiento_id ? S.cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp) || null;
   }
 
   function calcular() {
@@ -402,14 +418,19 @@
     return '<div class="item' + (r.errores.length ? ' con-error' : '') + '" data-uid="' + it.uid + '">' +
       '<div class="item-top"><div class="desc">' + esc(r.descripcion || '—') + '</div>' +
       '<button type="button" class="quitar" data-quitar="' + it.uid + '" aria-label="Quitar">✕</button></div>' +
+      (it.tipo === 'pack_venta' ? '<div class="tenue">Incluye ' + esc(textoPlan(it.tratamiento_id)) +
+        '. Las sesiones se usan después, de a una: quién atendió se elige en cada sesión.</div>' : '') +
       (necesitaProf(it) ? '<label class="fila">Lo hizo <select data-prof="' + it.uid + '">' +
         '<option value="">— elegir —</option>' + opciones + '</select></label>' : '') +
-      '<div class="fila precio"><label>' + (cobraEl ? 'Pagó la paciente' : 'Cobrado') + ' $' +
+      (it.tipo === 'pack_sesion'
+        ? '<div class="fila precio"><span class="ref">No entra plata: se pagó al comprar el plan' +
+            (r.lista != null ? ' · la sesión vale ' + plata(r.lista) : '') + '</span></div>'
+        : '<div class="fila precio"><label>' + (cobraEl ? 'Pagó la paciente' : 'Cobrado') + ' $' +
         '<input type="number" inputmode="decimal" min="0" step="1" data-precio="' + it.uid + '" value="' +
         (it.precio_cobrado == null ? '' : it.precio_cobrado) + '" placeholder="' + (variable ? 'Monto' : '') + '"></label>' +
         (it.tipo === 'producto' ? '<label>Cant. <input type="number" min="1" step="1" class="cant" data-cant="' + it.uid +
           '" value="' + it.cantidad + '"></label>' : '') +
-        '<span class="ref">' + ref + '</span></div>' +
+        '<span class="ref">' + ref + '</span></div>') +
       lineaComision(r) +
       r.avisos.filter((a) => !a.startsWith('No hay regla')).map((a) => '<div class="aviso">' + esc(a) + '</div>').join('') +
       r.errores.map((e) => '<div class="error">' + esc(e) + '</div>').join('') +
@@ -673,16 +694,20 @@
     if (!pk || pk.disponibles <= 0) return;
     const item = { tipo: 'pack_sesion', pack_id: pk.id, cantidad: 1 };
     if (tratId) item.tratamiento_id = tratId;
-    // Qué se hace en la sesión que se va a consumir (para saber si lleva
-    // profesional: la cabina no).
     const ses = C.sesionAUsar(pk, item);
-    const tp = S.cat.tratamientos.find((t) => t.id === pk.tratamiento_id);
-    const ts = ses && ses.tratamiento_id ? S.cat.tratamientos.find((t) => t.id === ses.tratamiento_id)
-      : (tp && tp.pack_tratamiento_id ? S.cat.tratamientos.find((t) => t.id === tp.pack_tratamiento_id) : tp);
+    const ts = tratDeSesion(item);
     if (!ts || ts.categoria !== 'cabina') {
-      const prof = profDefault();
-      if (!prof) { toast('Elegí quién hizo la sesión (en el menú de profesional del ticket)', 'error'); return; }
-      item.profesional_id = prof;
+      // Quién la atendió solo se da por sabido si viene del turno del
+      // dashboard o si la que está usando la app es la profesional. La
+      // última usada en este navegador NO alcanza: en un plan cada sesión
+      // la puede atender otra persona, y la comisión es de quien atendió.
+      const seguro = (S.turno && S.turno.profesional_id) || (S.usuario && S.usuario.profesional_id) || null;
+      if (!seguro) {
+        agregarItem(item);
+        toast('Elegí quién hizo la sesión de ' + ts.nombre + ' y confirmá', 'ok', 5000);
+        return;
+      }
+      item.profesional_id = seguro;
     }
     const r = C.calcularItem(S.cat, item, S.fecha);
     if (r.errores.length) { toast(r.errores.join(' · '), 'error'); return; }
@@ -822,6 +847,13 @@
   // ------------------------------------------------------------------
   // Catálogo
   // ------------------------------------------------------------------
+  // "4 × Dermapen + 2 × Peeling"
+  function textoPlan(tratId) {
+    const comp = C.packComponentes(S.cat, tratId, S.fecha);
+    if (!comp.length) return 'sin cargar';
+    return comp.map((c) => c.sesiones + ' × ' + c.nombre).join(' + ');
+  }
+
   function renderCatalogo() {
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('activo', b.dataset.tab === S.tab));
     const el = $('#catalogo');
@@ -834,19 +866,41 @@
 
     if (S.tab === 'tratamientos') {
       const f = norm(S.filtro);
-      const lista = S.cat.tratamientos.filter((t) => t.categoria !== 'cabina' && (!f || norm(t.nombre).includes(f)));
+      // Los packs y planes no son un tratamiento suelto: se venden en su
+      // pestaña (si no, se cobrarían como una sesión cualquiera).
+      const lista = S.cat.tratamientos.filter((t) => t.categoria !== 'cabina' && !t.pack_sesiones &&
+        (!f || norm(t.nombre).includes(f)));
       const cats = [...new Set(lista.map((t) => t.categoria))];
       const boton = (t) => '<button type="button" class="opcion" data-trat="' + t.id + '"><span>' + esc(t.nombre) + '</span><small>' +
         precio(t) + '</small></button>';
       // Los 6 que más se cobran en este navegador, para no buscarlos cada vez.
       const usos = LS.get('usos', {});
-      const top = f ? [] : S.cat.tratamientos.filter((t) => usos['t' + t.id] && t.categoria !== 'cabina')
+      const top = f ? [] : S.cat.tratamientos.filter((t) => usos['t' + t.id] && t.categoria !== 'cabina' && !t.pack_sesiones)
         .sort((a, b) => usos['t' + b.id] - usos['t' + a.id]).slice(0, 6);
       el.innerHTML = '<input type="search" id="filtroTrat" placeholder="Buscar tratamiento…" value="' + esc(S.filtro) + '">' +
         (top.length ? '<h3>Más usados</h3><div class="grilla">' + top.map(boton).join('') + '</div>' : '') +
         cats.map((c) => '<h3>' + esc(c.replace('_', ' ')) + '</h3><div class="grilla">' +
           lista.filter((t) => t.categoria === c).map(boton).join('') + '</div>').join('') +
         (f && !lista.length ? '<p class="tenue">Ningún tratamiento con ese nombre.</p>' : '');
+    } else if (S.tab === 'planes') {
+      // Vender un plan: entra toda la plata ahora y no genera comisión. Las
+      // sesiones se usan después, una por vez, y recién ahí se dice quién
+      // la atendió (puede ser otra persona en cada sesión, o nadie si es cabina).
+      const packs = S.cat.tratamientos.filter((t) => t.pack_sesiones && t.categoria !== 'cabina');
+      el.innerHTML = (packs.length ? '<div class="grilla">' + packs.map((t) => {
+        const p = C.precioVigente(S.cat, t.id, S.fecha);
+        const v = C.packValores(S.cat, t.id, S.fecha, p || 0);
+        const falta = p == null ? 'falta cargarle el precio'
+          : v.sinArmar ? 'falta cargar de qué está hecho'
+          : v.faltan.length ? 'falta el precio de ' + v.faltan.join(', ') : null;
+        return '<button type="button" class="opcion" data-plan="' + t.id + '"' + (falta ? ' disabled' : '') +
+          ' title="' + esc(falta ? 'No se puede vender: ' + falta : textoPlan(t.id)) + '"><span>' + esc(t.nombre) + '</span>' +
+          '<small>' + (p == null ? 'sin precio' : plata(p)) + ' · ' + t.pack_sesiones + ' sesiones<br>' +
+          esc(textoPlan(t.id)) + (falta ? '<br>⚠ ' + esc(falta) : '') + '</small></button>';
+      }).join('') + '</div>' : '<p class="tenue">No hay planes cargados.</p>') +
+        '<p class="tenue">Se cobra el plan completo ahora. Las sesiones se usan después: elegí la paciente arriba y' +
+        ' aparecen sus planes, con un botón por tratamiento. Quién atendió se elige en cada sesión, no acá.' +
+        ' El pack de bronceado está en la pestaña Cabina.</p>';
     } else if (S.tab === 'cabina') {
       const lista = S.cat.tratamientos.filter((t) => t.categoria === 'cabina');
       el.innerHTML = (!S.paciente ? '<div class="aviso-cabina"><span>¿Vino de paso y no tiene ficha?</span>' +
@@ -1355,6 +1409,13 @@
       usos['t' + d.trat] = (usos['t' + d.trat] || 0) + 1;
       LS.set('usos', usos);
       agregarItem({ tipo: 'tratamiento', tratamiento_id: Number(d.trat), profesional_id: profDefault() });
+      return;
+    }
+    if (d.plan) {
+      const tr = S.cat.tratamientos.find((x) => x.id === Number(d.plan));
+      if (esOcasional()) { toast('Un plan tiene que quedar a nombre de alguien con ficha: buscá a la paciente en el paso 1', 'error', 6000); return; }
+      if (!S.paciente) { toast('Elegí primero la paciente: el plan queda a su nombre', 'error', 5000); return; }
+      agregarItem({ tipo: 'pack_venta', tratamiento_id: tr.id });
       return;
     }
     if (d.cabina) {

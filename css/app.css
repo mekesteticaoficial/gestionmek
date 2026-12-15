@@ -344,3 +344,9 @@ details.anuladas summary { cursor: pointer; color: var(--suave, #777); padding: 
 .ev.vencido { background: var(--mal-suave); color: var(--mal); }
 .ev.pagado { background: var(--ok-suave); color: var(--ok); }
 .ev.omitido { opacity: .55; text-decoration: line-through; }
+
+/* Planes con varios tratamientos: una fila de puntos por tratamiento */
+.puntos-grupos { display: grid; gap: 6px; margin: 10px 0 6px; }
+.puntos-fila { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .85rem; }
+.puntos-fila .puntos { margin: 0; }
+.puntos-fila b { color: var(--texto); }

@@ -250,8 +250,16 @@
       out.lista = ses.valor != null ? Number(ses.valor) : r2(Number(pk.precio_pagado) / pk.sesiones_totales);
       base = out.lista;
       out.sesion = ses;
-      out.descripcion = pk.nombre + ' — sesión ' + ses.numero + '/' + pk.sesiones_totales +
-        (packMixto(pk) && trat ? ': ' + trat.nombre : '');
+      // En un plan con varios tratamientos la cuenta va por tratamiento
+      // ("Criolipólisis (1 zona) 2/3"), no sobre el total del plan.
+      // Igual que registrar_venta (sql/20_packs.sql).
+      if (packMixto(pk) && trat && ses.tratamiento_id) {
+        const mismas = (pk.sesiones || []).filter((x) => x.tratamiento_id === ses.tratamiento_id);
+        out.deEste = { hechas: mismas.filter((x) => x.usada).length, total: mismas.length };
+        out.descripcion = pk.nombre + ' — ' + trat.nombre + ' ' + (out.deEste.hechas + 1) + '/' + out.deEste.total;
+      } else {
+        out.descripcion = pk.nombre + ' — sesión ' + ses.numero + '/' + pk.sesiones_totales;
+      }
       if (out.categoria !== 'cabina' && !prof) out.errores.push('Falta quién lo hizo');
 
     } else if (it.tipo === 'otro') {

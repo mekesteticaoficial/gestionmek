@@ -52,24 +52,32 @@
       const usadas = p.usadas + cola;
       const libres = p.total - usadas;
       const ultima = p.ultima ? dias(p.ultima) : null;
-      const puntos = p.sesiones.map((s, i) => {
-        const usada = s.fecha || i < usadas;
-        return '<span class="punto' + (usada ? ' usada' : '') + '" title="Sesión ' + s.numero +
-          (s.tratamiento ? ' (' + s.tratamiento + ')' : '') +
-          (s.fecha ? ': ' + M.fechaCorta(s.fecha) + (s.profesional ? ' · ' + s.profesional : '') : usada ? ': hoy (sin sincronizar)' : ': disponible') + '"></span>';
-      }).join('');
+      const punto = (s, usada) => '<span class="punto' + (usada ? ' usada' : '') + '" title="Sesión ' + s.numero +
+        (s.tratamiento ? ' (' + s.tratamiento + ')' : '') +
+        (s.fecha ? ': ' + M.fechaCorta(s.fecha) + (s.profesional ? ' · ' + s.profesional : '') : usada ? ': hoy (sin sincronizar)' : ': disponible') + '"></span>';
+      // En un plan con varios tratamientos, una fila de puntos por cada uno:
+      // así se ve de una cuántas van de cada cosa.
+      const grupos = [];
+      p.sesiones.forEach((s, i) => {
+        const g = grupos.find((x) => x.id === s.tratamiento_id) ||
+          (grupos.push({ id: s.tratamiento_id, nombre: s.tratamiento, ses: [] }), grupos[grupos.length - 1]);
+        g.ses.push([s, !!s.fecha || i < usadas]);
+      });
+      const puntos = grupos.length > 1
+        ? '<div class="puntos-grupos">' + grupos.map((g) => '<div class="puntos-fila"><span class="tenue">' +
+            M.esc(g.nombre || 'sesiones') + ' <b>' + g.ses.filter((x) => x[1]).length + ' de ' + g.ses.length + '</b></span>' +
+            '<div class="puntos">' + g.ses.map(([s, u]) => punto(s, u)).join('') + '</div></div>').join('') + '</div>'
+        : '<div class="puntos" aria-label="' + usadas + ' de ' + p.total + ' sesiones usadas">' +
+            p.sesiones.map((s, i) => punto(s, !!s.fecha || i < usadas)).join('') + '</div>';
       return '<section class="card pack-card' + (p.estado !== 'activo' ? ' terminado' : '') + '">' +
         '<div class="titulo-fila"><div><b>' + M.esc(p.paciente) + '</b><div class="tenue">' + M.esc(p.nombre) + '</div></div>' +
         '<div style="text-align:right"><b style="font-size:1.3rem">' + usadas + ' de ' + p.total + '</b><div class="tenue">' +
         (p.estado === 'activo' ? (libres === 1 ? 'le queda 1' : 'le quedan ' + libres) : p.estado === 'agotado' ? 'terminado' : 'transferido') + '</div></div></div>' +
-        '<div class="puntos" aria-label="' + usadas + ' de ' + p.total + ' sesiones usadas">' + puntos + '</div>' +
+        puntos +
         '<div class="tenue">Comprado el ' + M.fechaCorta(p.fecha_venta) + (p.transferido_de ? ' · transferido de ' + M.esc(p.transferido_de) : '') +
         (p.ultima ? ' · última sesión ' + (ultima === 0 ? 'hoy' : ultima === 1 ? 'ayer' : 'hace ' + ultima + ' días') : ' · todavía no vino') + '</div>' +
         (p.sesiones.some((s) => s.fecha) ? '<div class="tenue" style="font-size:.8rem;margin-top:4px">' +
           p.sesiones.filter((s) => s.fecha).map((s) => s.numero + 'ª ' + M.fechaCorta(s.fecha).slice(0, 5)).join(' · ') + '</div>' : '') +
-        (pendientes(p).length > 1
-          ? '<div class="tenue" style="margin-top:4px">Le quedan: ' +
-            pendientes(p).map((x) => M.esc(x.tratamiento || 'sesión') + ' ×' + x.libres).join(' · ') + '</div>' : '') +
         (p.estado === 'activo' && libres > 0
           ? '<div class="acciones fila">' + (pendientes(p).length > 1
               ? pendientes(p).map((x) => '<button type="button" class="primario" style="width:auto" data-usar="' + p.id +

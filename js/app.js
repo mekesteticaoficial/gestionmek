@@ -747,15 +747,17 @@
 
   // Qué le queda de cada tratamiento. En un plan mixto (3 Criolipólisis +
   // 3 Liposonix) hay un botón por tratamiento: se elige qué se hizo hoy.
+  // Cuántas lleva hechas y cuántas le quedan DE CADA TRATAMIENTO del plan
+  // (3 Criolipólisis y 3 Liposonix se cuentan por separado).
   function pendientesPack(p) {
-    const libres = (p.sesiones || []).filter((s) => !s.usada);
     const grupos = [];
-    libres.forEach((s) => {
-      const g = grupos.find((x) => x.tratamiento_id === s.tratamiento_id);
-      if (g) g.libres++;
-      else grupos.push({ tratamiento_id: s.tratamiento_id, libres: 1 });
+    (p.sesiones || []).forEach((s) => {
+      let g = grupos.find((x) => x.tratamiento_id === s.tratamiento_id);
+      if (!g) { g = { tratamiento_id: s.tratamiento_id, libres: 0, hechas: 0, total: 0 }; grupos.push(g); }
+      g.total++;
+      if (s.usada) g.hechas++; else g.libres++;
     });
-    return grupos.map((g) => {
+    return grupos.filter((g) => g.libres > 0).map((g) => {
       const t = g.tratamiento_id && S.cat.tratamientos.find((x) => x.id === g.tratamiento_id);
       return Object.assign(g, { nombre: t ? t.nombre : null });
     });
@@ -770,7 +772,7 @@
       return uno(gr[0], 'Usar sesión', p.disponibles + ' de ' + p.sesiones_totales + ' disponibles');
     }
     return gr.map((g) => uno(g, 'Usar ' + (g.nombre || 'sesión'),
-      (g.libres === 1 ? 'le queda 1' : 'le quedan ' + g.libres) + ' de ' + p.sesiones_totales + ' en el plan')).join('');
+      g.hechas + ' de ' + g.total + ' hechas · le' + (g.libres === 1 ? ' queda 1' : ' quedan ' + g.libres))).join('');
   }
 
   function renderPaciente() {

@@ -55,7 +55,9 @@
     turnos: LS.get('turnos', { fecha: null, lista: [], cobrados: [] }),
     turnosError: null,
     turno: null,               // el turno que se está cobrando en el ticket
-    parcial: null,             // "pagó una parte": {medio, monto}
+    // "Pagó una parte": puede dejar plata con más de un medio y quedar
+    // debiendo el resto. {pagos:[{medio, monto, destino, nota}]}
+    parcial: null,
     nombreOcasional: '',       // nombre libre cuando es "sin ficha"
     giftcards: LS.get('giftcards', []),   // gift cards con saldo (v_gift_cards)
     // Pagos de la agenda que vencen (18_agenda_pagos.sql). Franco ve el
@@ -522,6 +524,45 @@
     : Object.assign({ medio: x.medio, monto: Number(x.monto) }, window.MEK.destinoAPago(x.destino || ''),
                     x.medio === 'otro' ? { nota: (x.nota || '').trim() } : {}));
 
+  const sumaParcial = (pa) => C.r2(pa.pagos.reduce((a, x) => a + (Number(x.monto) || 0), 0));
+
+  // Lo que dejó, con los medios que haya usado. A diferencia del cobro
+  // completo, acá los montos NO se completan solos: cada uno se escribe,
+  // y lo que falta queda como deuda.
+  function htmlParcial(pa, total) {
+    const pagado = sumaParcial(pa);
+    const debe = C.r2(total - pagado);
+    return '<div class="pagos parcial"><b>Pagó una parte</b>' +
+      pa.pagos.map((p, i) => '<div class="pago">' +
+        '<div class="medios">' + MEDIOS.concat([OTRO]).map(([k, n]) =>
+          '<button type="button" class="medio' + (p.medio === k ? ' activo' : '') +
+          '" data-pmedio="' + i + '" data-valor="' + k + '">' + n + '</button>').join('') + '</div>' +
+        htmlDestino(p, 'data-pdestino="' + i + '"', 'p', i) +
+        '<label class="monto">$ <input type="number" inputmode="decimal" min="0" data-pmonto="' + i + '" value="' +
+          (p.monto == null ? '' : esc(p.monto)) + '"></label>' +
+        (pa.pagos.length > 1 ? '<button type="button" class="link" data-psacar="' + i + '">sacar</button>' : '') +
+        '</div>').join('') +
+      '<button type="button" class="link" id="parcialDividir">' +
+        (pa.pagos.length > 1 ? '+ otro medio' : 'Dejó plata con dos medios') + '</button>' +
+      '<div id="parcialDebe">' + textoDebe(pagado, debe) + '</div></div>';
+  }
+
+  const textoDebe = (pagado, debe) => (pagado > 0 && debe > 0
+    ? 'Pagó <b>' + plata(pagado) + '</b> · queda debiendo <b class="error">' + plata(debe) + '</b> (pasa a Deudores)'
+    : pagado > 0 ? '<span class="error">Pagó todo: usá "Cobrar"</span>' : '');
+
+  function validarParcial(pa, total) {
+    const ps = pa.pagos;
+    if (ps.some((p) => !p.medio)) return 'Elegí con qué pagó';
+    if (ps.some((p) => p.medio === 'transferencia' && !p.destino)) return 'Elegí a qué cuenta fue la transferencia';
+    if (ps.some((p) => p.medio === 'otro' && !p.destino)) return 'En "otro" elegí de quién era la deuda personal';
+    if (ps.some((p) => p.medio === 'otro' && !(p.nota || '').trim())) return 'En "otro" escribí el motivo';
+    if (ps.some((p) => !(Number(p.monto) > 0))) return 'Escribí cuánto dejó con cada medio';
+    const pagado = sumaParcial(pa);
+    if (pagado >= total) return 'Si pagó todo, usá "Cobrar"';
+    return null;
+  }
+
   // En pagos divididos, el último medio se completa con lo que falta.
   function ajustarPagos(pagos, total) {
     if (pagos.length === 1) { pagos[0].monto = total; return; }
@@ -572,24 +613,14 @@
     const ocasional = esOcasional();
     if (ocasional || total <= 0) S.parcial = null;
     const pa = S.parcial;
-    const debe = pa && Number(pa.monto) > 0 ? C.r2(total - Number(pa.monto)) : null;
-    const errParcial = pa && (!pa.medio ? 'Elegí con qué pagó'
-      : pa.medio === 'transferencia' && !pa.destino ? 'Elegí a qué cuenta fue la transferencia'
-      : pa.medio === 'otro' && !pa.destino ? 'Elegí de quién era la deuda personal'
-      : pa.medio === 'otro' && !(pa.nota || '').trim() ? 'Escribí el motivo del descuento'
-      : !(Number(pa.monto) > 0) ? 'Escribí cuánto pagó'
-      : debe <= 0 ? 'Si pagó todo, usá "Cobrar"' : null);
+    const pagado = pa ? sumaParcial(pa) : null;
+    const debe = pa && pagado > 0 ? C.r2(total - pagado) : null;
+    const errParcial = pa ? validarParcial(pa, total) : null;
 
     el.innerHTML = htmlTurnoTicket() + filas.map(htmlItem).join('') +
       '<div class="total"><span>Total</span><b>' + plata(total) + '</b></div>' +
       (total > 0 && !pa ? '<div class="pagos">' + htmlPagos(S.pagos, total, 't', S.paciente && S.paciente.ref) + '</div>' : '') +
-      (pa ? '<div class="pagos parcial"><b>Pagó una parte</b>' +
-        '<div class="medios">' + MEDIOS.concat([OTRO]).map(([k, n]) => '<button type="button" class="medio' + (pa.medio === k ? ' activo' : '') +
-          '" data-pmedio="' + k + '">' + n + '</button>').join('') + '</div>' +
-        htmlDestino(pa, 'id="parcialDestino"') +
-        '<label class="monto">Pagó $ <input type="number" inputmode="decimal" min="0" id="parcialMonto" value="' + (pa.monto == null ? '' : esc(pa.monto)) + '"></label>' +
-        '<div id="parcialDebe">' + (debe != null && debe > 0 ? 'Queda debiendo <b class="error">' + plata(debe) + '</b> (pasa a Deudores)' : '') + '</div>' +
-        '</div>' : '') +
+      (pa ? htmlParcial(pa, total) : '') +
       (ocasional ? '<label class="nota">Nombre <input type="text" id="nombreOcasional" value="' + esc(S.nombreOcasional) +
         '" placeholder="Opcional, para saber quién fue"></label>' : '') +
       '<label class="nota">Nota <input type="text" id="nota" value="' + esc(S.nota) + '" placeholder="Opcional"></label>' +
@@ -628,12 +659,19 @@
     const v = buscarVentaPend(S.cobrandoPendiente);
     if (v) b.disabled = !!validarPagos(S.pagosPendiente, C.r2(v.total));
   }
+  // Se escribe sin redibujar (para no perder el foco): el botón y el
+  // "queda debiendo" se actualizan a mano.
   function habilitarParcial() {
     const b = $('#btnParcial');
-    if (!b) return;
-    const pa = S.parcial;
-    b.disabled = b.dataset.bloqueado === '1' || !pa.medio || !(Number(pa.monto) > 0) ||
-      (pa.medio === 'otro' && (!pa.destino || !(pa.nota || '').trim()));
+    if (!b || !S.parcial) return;
+    const total = calcular().total;
+    const pagado = sumaParcial(S.parcial);
+    const debe = C.r2(total - pagado);
+    const err = validarParcial(S.parcial, total);
+    const caja = $('#parcialDebe');
+    if (caja) caja.innerHTML = textoDebe(pagado, debe);
+    b.disabled = !!err || b.dataset.bloqueado === '1';
+    b.textContent = err ? 'Guardar' : 'Guardar: pagó ' + plata(pagado) + ', debe ' + plata(debe);
   }
 
   function renderBarraMovil(total) {
@@ -690,8 +728,8 @@
     // "Pagó una parte": se guarda pendiente con lo que dejó.
     const pa = estado === 'parcial' ? S.parcial : null;
     if (pa) {
-      if (!pa.medio || !(Number(pa.monto) > 0) || Number(pa.monto) >= total) { toast('Revisá cuánto pagó', 'error'); return; }
-      if (pa.medio === 'transferencia' && !pa.destino) { toast('Elegí a qué cuenta fue la transferencia', 'error'); return; }
+      const e = validarParcial(pa, total);
+      if (e) { toast(e, 'error'); return; }
       estado = 'pendiente';
     }
     const sinRegla = filas.filter((f) => f.r.sinRegla);
@@ -701,14 +739,14 @@
         '\n\nSe guarda sin comisión y queda en la lista para que Franco cargue la regla. ¿Seguir?')) return;
 
     const venta = nuevaVenta(estado, S.items.map(payloadItem), S.pagos.map(pagoPayload));
-    if (pa) { venta.entrega = [pagoPayload(pa)]; venta.entrega_id = window.Cola.uuid(); }
+    if (pa) { venta.entrega = pa.pagos.map(pagoPayload); venta.entrega_id = window.Cola.uuid(); }
     const op = window.Cola.agregar('venta', venta);
     const nombre = esOcasional() ? (S.nombreOcasional.trim() || 'Sin ficha') : S.paciente.nombre;
     const prof = S.items.map((i) => i.profesional_id).find(Boolean);
     if (prof && !(S.usuario && S.usuario.profesional_id)) LS.set('ultimoProf', prof);
     limpiarTicket();
     render();
-    toast((pa ? 'Pagó ' + plata(pa.monto) + ' y debe ' + plata(C.r2(total - Number(pa.monto))) + ': '
+    toast((pa ? 'Pagó ' + plata(sumaParcial(pa)) + ' y debe ' + plata(C.r2(total - sumaParcial(pa))) + ': '
            : estado === 'cobrada' ? 'Cobrado: ' : 'Guardado sin cobrar: ') + nombre + ' · ' + plata(total) +
           (navigator.onLine ? '' : ' (sin conexión: se sube solo)'), 'ok');
     subir();
@@ -1406,7 +1444,7 @@
   function buscarVentaPend(key) {
     if (!key) return null;
     const k = buscarVentaKey(key);
-    return ventasEnCola().concat(S.pendientes.map(deServidor))
+    return ventasEnCola().concat(S.pendientes.map(deServidor), S.ventasHoy.map(deServidor))
       .find((x) => (k.venta_id && x.id === k.venta_id) || (k.client_id && x.client_id === k.client_id)) || null;
   }
 
@@ -1438,11 +1476,20 @@
       render();
       return;
     }
-    if (t.id === 'btnParcialAbrir') { S.parcial = { medio: null, monto: null }; renderTicket(); $('#parcialMonto').focus(); return; }
+    if (t.id === 'btnParcialAbrir') {
+      S.parcial = { pagos: [{ medio: null, monto: null }] };
+      renderTicket();
+      const i = document.querySelector('[data-pmonto="0"]');
+      if (i) i.focus();
+      return;
+    }
+    if (t.id === 'parcialDividir') { S.parcial.pagos.push({ medio: null, monto: null }); renderTicket(); return; }
+    if (d.psacar !== undefined) { S.parcial.pagos.splice(Number(d.psacar), 1); renderTicket(); return; }
     if (t.id === 'cancelarParcial') { S.parcial = null; renderTicket(); return; }
-    if (d.pmedio) {
-      S.parcial.medio = d.pmedio;
-      if (S.parcial.destino && !S.parcial.destino.startsWith('p:') && d.pmedio !== 'transferencia') S.parcial.destino = '';
+    if (d.pmedio !== undefined) {
+      const pp = S.parcial.pagos[Number(d.pmedio)];
+      pp.medio = d.valor;
+      if (pp.destino && !pp.destino.startsWith('p:') && d.valor !== 'transferencia') pp.destino = '';
       renderTicket();
       return;
     }
@@ -1579,11 +1626,15 @@
       return;
     }
     if (d.anular) {
-      const motivo = prompt('¿Por qué se anula? (queda registrado; la venta no se borra)');
-      if (!motivo || !motivo.trim()) return;
-      window.Cola.agregar('anular', Object.assign(buscarVentaKey(d.anular), { motivo: motivo.trim() }));
-      render();
-      subir();
+      const v = buscarVentaPend(d.anular);
+      const pagado = v ? C.r2((v.pagos || []).reduce((a, x) => a + Number(x.monto), 0)) : 0;
+      window.MEK.pedirAnulacion(pagado, v && v.pacienteNombre).then((r) => {
+        if (!r) return;
+        window.Cola.agregar('anular', Object.assign(buscarVentaKey(d.anular),
+          { motivo: r.motivo }, r.destino ? { destino: r.destino } : {}));
+        render();
+        subir();
+      });
       return;
     }
 
@@ -1646,24 +1697,15 @@
     // pierde el foco mientras se escribe.
     if (d.tnota !== undefined) { S.pagos[Number(d.tnota)].nota = t.value; habilitarCobrar(); return; }
     if (d.bnota !== undefined) { S.pagosPendiente[Number(d.bnota)].nota = t.value; habilitarCobrarPend(); return; }
-    if (t.id === 'parcialNota') { S.parcial.nota = t.value; habilitarParcial(); return; }
+    if (d.pnota !== undefined) { S.parcial.pagos[Number(d.pnota)].nota = t.value; habilitarParcial(); return; }
     if (t.id === 'avisoMonto') { S.pagandoAviso.monto = t.value.trim() === '' ? null : Number(t.value.replace(',', '.')); return; }
     if (t.id === 'avisoFecha2') { S.pagandoAviso.fecha = t.value; return; }
-    if (t.id === 'parcialDestino') { S.parcial.destino = t.value; renderTicket(); return; }
-    if (t.id === 'parcialMonto') {
+    if (d.pdestino !== undefined) { S.parcial.pagos[Number(d.pdestino)].destino = t.value; renderTicket(); return; }
+    if (d.pmonto !== undefined) {
       // Se actualiza en el lugar, sin redibujar: si no, el clic en
       // "Guardar" justo después de escribir se pierde.
-      S.parcial.monto = t.value.trim() === '' ? null : Math.max(0, Number(t.value.replace(',', '.')) || 0);
-      const total = calcular().total;
-      const debe = C.r2(total - (Number(S.parcial.monto) || 0));
-      const ok = S.parcial.medio && Number(S.parcial.monto) > 0 && debe > 0 &&
-        !(S.parcial.medio === 'transferencia' && !S.parcial.destino);
-      $('#parcialDebe').innerHTML = Number(S.parcial.monto) > 0 && debe > 0
-        ? 'Queda debiendo <b class="error">' + plata(debe) + '</b> (pasa a Deudores)'
-        : Number(S.parcial.monto) > 0 ? '<span class="error">Si pagó todo, usá "Cobrar"</span>' : '';
-      const b = $('#btnParcial');
-      b.disabled = !ok || b.dataset.bloqueado === '1';
-      b.textContent = ok ? 'Guardar: pagó ' + plata(S.parcial.monto) + ', debe ' + plata(debe) : 'Guardar';
+      S.parcial.pagos[Number(d.pmonto)].monto = t.value.trim() === '' ? null : Math.max(0, Number(t.value.replace(',', '.')) || 0);
+      habilitarParcial();
       return;
     }
     if (d.zona) {

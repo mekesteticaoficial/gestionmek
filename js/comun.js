@@ -147,6 +147,38 @@
     return usuario;
   }
 
+  // Anular una venta. Si ya tiene plata encima, hay que decir qué pasó
+  // con esa plata: no se borra en silencio (sql/23_anular_con_pagos.sql).
+  // Devuelve {motivo, destino} o null si se cancela.
+  function pedirAnulacion(pagado, paciente) {
+    return new Promise((ok) => {
+      let d = document.getElementById('dlgAnular');
+      if (!d) { d = document.createElement('dialog'); d.id = 'dlgAnular'; document.body.appendChild(d); }
+      const conPlata = Number(pagado) > 0;
+      d.innerHTML = '<form method="dialog" class="form" style="grid-template-columns:1fr;max-width:460px">' +
+        '<h2 style="margin:0">Anular la venta' + (paciente ? ' de ' + esc(paciente) : '') + '</h2>' +
+        (conPlata ? '<p class="explica">Esta venta ya tiene <b>' + plata(pagado) + '</b> pagados. ' +
+          'La venta no se borra (queda anulada, con su historia), pero hay que decir qué pasó con esa plata.</p>' : '') +
+        '<label>¿Por qué se anula? <input name="motivo" required autofocus placeholder="Se cargó mal, se arrepintió…"></label>' +
+        (conPlata ? '<div class="campo" style="margin-top:6px">¿Qué pasó con los ' + plata(pagado) + '?</div>' +
+          '<label class="fila"><input type="radio" name="destino" value="mover" checked> ' +
+            '<span>Quedan a favor de la paciente<br><small class="tenue">Se pasan a sus otras deudas, de la más vieja a la más nueva. ' +
+            'Si la venta se cargó mal: primero cargá la corregida y después anulá esta.</small></span></label>' +
+          '<label class="fila"><input type="radio" name="destino" value="devolver"> ' +
+            '<span>Se le devolvió la plata<br><small class="tenue">Deja de contar en la caja.</small></span></label>' : '') +
+        '<div class="fila" style="margin-top:10px"><button value="ok" class="primario">Anular</button>' +
+        '<button value="no" formnovalidate>Cancelar</button></div></form>';
+      d.onclose = () => {
+        if (d.returnValue !== 'ok') { ok(null); return; }
+        const f = new FormData(d.querySelector('form'));
+        const motivo = String(f.get('motivo') || '').trim();
+        if (!motivo) { ok(null); return; }
+        ok({ motivo, destino: conPlata ? String(f.get('destino') || 'mover') : null });
+      };
+      d.showModal();
+    });
+  }
+
   let toastTimer = null;
   function toast(texto, tipo, ms, boton) {
     const t = document.getElementById('toast');
@@ -232,6 +264,6 @@
 
   window.MEK = {
     sb, LS, MEDIOS, nombreMedio, CUENTAS, SOCIOS, opcionesDestino, destinoAPago, textoDestino, hoy, esc, norm, plata, fechaCorta, r2, numero,
-    nav, usuarioActual, requerirSesion, toast, mensaje, leerTodo, salirBoton,
+    nav, usuarioActual, requerirSesion, toast, mensaje, leerTodo, salirBoton, pedirAnulacion,
   };
 })();

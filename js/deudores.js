@@ -163,7 +163,7 @@
               ? htmlPagos(false) + '<div class="acciones fila"><button type="button" class="primario" data-cobrar="' + key + '">Cobrar ' + M.plata(saldo(v)) +
                 '</button><button type="button" class="link" data-cerrar>cancelar</button></div>'
               : '<div class="acciones fila"><button type="button" class="link" data-abrir="' + key + '">cobrar esta completa</button>' +
-                (v.pagado ? '' : '<button type="button" class="link" data-anular="' + key + '">anular</button>') + '</div>') + '</div>';
+                '<button type="button" class="link" data-anular="' + key + '">anular</button>' + '</div>') + '</div>';
         }).join('') + '</section>';
     };
 
@@ -258,11 +258,14 @@
       return;
     }
     if (d.anular) {
-      const motivo = prompt('¿Por qué se anula? (queda registrado; no se borra)');
-      if (!motivo || !motivo.trim()) return;
-      window.Cola.agregar('anular', Object.assign(clave(d.anular), { motivo: motivo.trim() }));
-      render();
-      subir();
+      const v = buscarVenta(d.anular);
+      M.pedirAnulacion(v ? v.pagado : 0, v && v.nombre).then((r) => {
+        if (!r) return;
+        window.Cola.agregar('anular', Object.assign(clave(d.anular), { motivo: r.motivo },
+          r.destino ? { destino: r.destino } : {}));
+        render();
+        subir();
+      });
       return;
     }
     if (t.id === 'sync') subir();

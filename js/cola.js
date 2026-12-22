@@ -29,7 +29,7 @@
   }
 
   // tipo: 'venta' (payload = registrar_venta), 'cobrar' {venta_id|client_id, pagos},
-  //       'anular' {venta_id|client_id, motivo},
+  //       'anular' {venta_id|client_id, motivo, destino?},
   //       'gasto' (payload = registrar_gasto), 'anular_gasto' {gasto_id|client_id, motivo},
   //       'pago_cuenta' (payload = registrar_pago_cuenta: pago parcial de una deudora),
   //       'a_deudores' {venta_id|client_id}: sacarla de la bandeja del cobro
@@ -122,9 +122,13 @@
       return;
     }
     const ventaId = p.venta_id || await idPorClient(sb, p.client_id);
+    // Al anular, 'destino' dice qué pasó con la plata que ya había
+    // pagado: 'mover' (queda a favor) o 'devolver' (sql/23).
     const { error } = op.tipo === 'cobrar'
       ? await sb.rpc('cobrar_venta', { p_venta: ventaId, p_pagos: p.pagos })
-      : await sb.rpc('anular_venta', { p_venta: ventaId, p_motivo: p.motivo });
+      : p.destino
+        ? await sb.rpc('anular_venta_pagos', { p_venta: ventaId, p_motivo: p.motivo, p_destino: p.destino })
+        : await sb.rpc('anular_venta', { p_venta: ventaId, p_motivo: p.motivo });
     if (error) throw error;
   }
 

@@ -132,12 +132,39 @@
     LS.set('catalogo', S.cat);
   }
 
+  // Trae del dashboard lo que falte, ahora mismo. Se usa cuando una
+  // paciente recién cargada todavía no está en el espejo.
+  async function traerDelDashboard() {
+    if (S.buscandoDash) return;
+    S.buscandoDash = true;
+    renderPaciente();
+    try {
+      await sincronizarPacientes(false);
+      await cargarPacientesEspejo();
+      const q = $('#buscarPaciente').value;
+      const res = buscarPacientes(q);
+      toast(res.length ? 'Lista actualizada: ' + res.length + ' con ese nombre'
+                       : 'No está en el dashboard. Si no la van a cargar ahí, cargala a mano acá.', res.length ? 'ok' : 'error', 6000);
+    } catch (e) {
+      toast('No se pudo leer el dashboard: ' + (e.message || e), 'error');
+    } finally {
+      S.buscandoDash = false;
+      renderPaciente();
+    }
+  }
+
+  // 'origen' lo agrega 22_pacientes_a_mano.sql: si todavía no se corrió,
+  // se piden las columnas de antes.
+  let conOrigen = true;
   async function cargarPacientesEspejo() {
     const todos = [];
     for (let desde = 0; ; desde += 1000) {
-      const { data, error } = await sb.from('pacientes').select('ref,nombre,telefono,email')
+      const { data, error } = await sb.from('pacientes').select('ref,nombre,telefono,email' + (conOrigen ? ',origen' : ''))
         .order('ref').range(desde, desde + 999);
-      if (error) throw error;
+      if (error) {
+        if (conOrigen && /origen/.test(error.message || '')) { conOrigen = false; return cargarPacientesEspejo(); }
+        throw error;
+      }
       todos.push(...data);
       if (data.length < 1000) break;
     }
@@ -248,6 +275,7 @@
     try {
       await window.Cola.procesar(sb);
       await Promise.all([cargarCatalogo(), cargarVentas(), cargarTurnos(), cargarGiftcards(), cargarRecordatorios()]);
+      await sincronizarPacientes(false).then(() => cargarPacientesEspejo()).catch(() => {});
     } catch (e) {
       toast('No se pudo actualizar: ' + (e.message || e), 'error');
     }
@@ -738,6 +766,33 @@
   // ------------------------------------------------------------------
   // Paciente
   // ------------------------------------------------------------------
+  // Paciente cargada a mano: ref propio 'm_…' para no chocar nunca con
+  // los del dashboard (que empiezan con 'i'). Queda usable al instante,
+  // aunque no haya internet: la venta la crea igual en la base.
+  async function nuevaPacienteAMano() {
+    const escrito = $('#buscarPaciente').value.trim();
+    const nombre = (prompt('Nombre y apellido de la paciente:', escrito) || '').trim();
+    if (!nombre) return;
+    const parecidas = buscarPacientes(nombre);
+    if (parecidas.length && !confirm('Ya hay ' + (parecidas.length === 1 ? 'una paciente' : parecidas.length + ' pacientes') +
+        ' con un nombre parecido:\n\n' + parecidas.slice(0, 5).map((p) => '• ' + p.nombre).join('\n') +
+        '\n\n¿Cargarla igual como una paciente nueva?')) return;
+    const tel = (prompt('Teléfono (opcional):', '') || '').trim();
+    const p = { ref: 'm_' + window.Cola.uuid(), nombre, telefono: tel || null, email: null, origen: 'manual' };
+    S.pacientes = S.pacientes.concat([p]);
+    LS.set('pacientes', S.pacientes);
+    S.paciente = p;
+    $('#buscarPaciente').value = '';
+    render();
+    toast(nombre + ' cargada' + (navigator.onLine ? '' : ' (sin conexión: se sube con el cobro)'), 'ok');
+    // Queda guardada para todos. Si falla (sin internet), igual se crea
+    // cuando se suba la venta: registrar_venta la espeja sola.
+    if (navigator.onLine) {
+      const { error } = await sb.rpc('crear_paciente_manual', { p });
+      if (error && !/function/.test(error.message || '')) toast('Se guardó acá, pero no en la base: ' + error.message, 'error', 7000);
+    }
+  }
+
   function buscarPacientes(q) {
     const palabras = norm(q).split(/\s+/).filter(Boolean);
     if (!palabras.length) return [];
@@ -784,9 +839,19 @@
       const res = buscarPacientes(q);
       $('#resultadosPaciente').innerHTML = res.map((p) =>
         '<li><button type="button" data-paciente="' + esc(p.ref) + '"><b>' + esc(p.nombre) + '</b>' +
-        (p.telefono ? '<span class="tenue"> · …' + esc(String(p.telefono).slice(-4)) + '</span>' : '') + '</button></li>').join('') +
-        (q.trim() && !res.length ? '<li class="tenue">No aparece. Tiene que estar cargada en el dashboard; ' +
-          'si la acaban de cargar, esperá unos segundos y buscá de nuevo.</li>' : '') +
+        (p.telefono ? '<span class="tenue"> · …' + esc(String(p.telefono).slice(-4)) + '</span>' : '') +
+        (p.origen === 'manual' ? '<span class="tenue"> · cargada a mano</span>' : '') + '</button></li>').join('') +
+        // No está en el espejo: puede ser que la acaben de cargar en el
+        // dashboard (se trae ahora) o que no esté en ningún lado (se carga
+        // a mano, con su nombre, sin depender del dashboard).
+        (q.trim() && !res.length
+          ? '<li class="tenue">No aparece en la lista' + (S.buscandoDash ? '. Buscando en el dashboard…' : '.') + '</li>' +
+            (navigator.onLine && !S.buscandoDash
+              ? '<li><button type="button" class="link" id="traerDelDash">Buscarla en el dashboard ahora</button></li>' : '')
+          : '') +
+        (q.trim()
+          ? '<li class="sin-ficha"><button type="button" class="secundario" id="nuevaPaciente" style="border-color:var(--marca);color:var(--marca)">' +
+            '+ Cargar a "' + esc(q.trim()) + '" como paciente nueva</button></li>' : '') +
         '<li class="sin-ficha"><button type="button" class="secundario" id="sinFicha">No tiene ficha · vino de paso (ej. una cabina)</button></li>';
       if (!$('#pacientesEstado').textContent) $('#pacientesEstado').textContent = S.pacientes.length + ' pacientes';
       return;
@@ -1364,6 +1429,8 @@
       cargarHistorial(S.paciente.ref);
       return;
     }
+    if (t.id === 'traerDelDash') { traerDelDashboard(); return; }
+    if (t.id === 'nuevaPaciente') { nuevaPacienteAMano(); return; }
     if (t.id === 'sinFicha' || d.sinficha !== undefined) {
       S.paciente = S.pacientes.find((p) => p.ref === OCASIONAL) || { ref: OCASIONAL, nombre: 'Sin ficha (ocasional)', telefono: null, email: null };
       S.transfiriendo = null;
@@ -1667,6 +1734,13 @@
     // Turnos recién marcados "Atendida" en el dashboard: cada 2 minutos y
     // al volver a esta pestaña.
     setInterval(() => { if (S.usuario && !document.hidden) cargarTurnos().then(renderTurnos); }, 120000);
+    // Fichas nuevas del dashboard: cada 5 minutos. Es una sola consulta
+    // (la lista de claves) y solo baja las que faltan.
+    setInterval(() => {
+      if (S.usuario && !document.hidden && navigator.onLine) {
+        sincronizarPacientes(false).then(() => cargarPacientesEspejo()).then(renderPaciente).catch(() => {});
+      }
+    }, 300000);
     document.addEventListener('visibilitychange', () => { if (S.usuario && !document.hidden) cargarTurnos().then(renderTurnos); });
     // Si la app queda abierta de un día para el otro, la fecha avanza sola
     // (salvo que alguien la haya cambiado a mano).
